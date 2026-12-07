@@ -4,7 +4,7 @@ A self-hosted personal assistant: background research, scheduling, Home Assistan
 
 See [docs/architecture.md](docs/architecture.md) for the design and the phased plan.
 
-## Status: phase 1 done; next is the MVP (query + dashboard)
+## Status: MVP (phase 2): query + dashboard
 
 What exists so far:
 
@@ -16,12 +16,36 @@ What exists so far:
   - Tool registry
   - Agent loop: manual tool loop that handles `pause_turn`, refusals and truncation; read-only toolsets for research jobs
   - Router: a Haiku call that decides between answering now and a background research job
-  - Chat service: conversation history, background jobs, and confirmations by reaction or yes/no reply, independent of the channel
+  - Dispatcher: routes a request, adds conversation history, and starts the job (shared by every interface)
+  - Chat service for chat channels (confirmations by reaction or yes/no reply)
+- **`jeeves-web`**: the dashboard and HTTP API. Server-rendered pages with no JavaScript and a strict Content-Security-Policy; model output is rendered as sanitised Markdown.
 - **`jeeves-matrix`**: an optional Matrix channel (`matrix-sdk`, end-to-end encryption supported). Not part of the MVP.
 - **`jeeves-tools`**: built-in tools (`current_time` for now). Anthropic's web search and fetch run server-side.
-- **`jeeves`**: the CLI and `jeeves serve`.
+- **`jeeves`**: the CLI and `jeeves serve` (dashboard + API; Matrix with `--features matrix`).
 
-## Usage
+## Run it on the home server (Docker)
+
+```sh
+cp .env.example .env                  # set ANTHROPIC_API_KEY and JEEVES_WEB_PASSWORD (12+ characters)
+cp jeeves.example.toml jeeves.toml    # required: mounted into the container
+docker compose up -d --build          # first build takes a while on a low-power CPU
+```
+
+Open `http://<server>:8080` on the LAN, or `http://<server's Tailscale name>:8080` from anywhere on your tailnet (Tailscale encrypts that traffic). On the LAN the password travels over plain HTTP; for HTTPS on the tailnet add `tailscale serve --bg http://127.0.0.1:8080`. Data (the SQLite database) lives in the `jeeves-data` volume.
+
+The dashboard: ask box, jobs (running jobs refresh by themselves), each job's answer, cost and tool calls, Allow / Decline for actions that need confirmation, this month's usage, and the audit log.
+
+### API
+
+```sh
+curl -s http://<server>:8080/api/ask -H "Authorization: Bearer $JEEVES_WEB_PASSWORD" \
+     -H 'Content-Type: application/json' -d '{"prompt": "What time is it?"}'
+# {"job_id": "...", "kind": "interactive", "status": "completed", "text": "It's 9:52 AM ..."}
+```
+
+Quick questions wait for the answer (up to `web.api_wait_secs`); research returns at once with `"status": "running"`, and `GET /api/jobs/<id>` has the result later. Optional `"conversation": "siri"` keeps a separate history.
+
+## Usage (CLI, development)
 
 ```sh
 cp .env.example .env                    # then set ANTHROPIC_API_KEY in .env (git-ignored;
@@ -34,6 +58,7 @@ cargo run -- history                    # recent jobs with tokens and estimated 
 cargo run -- usage [--days 7]           # totals for this month (or the last N days)
 cargo run -- audit                      # every tool call (ours and Anthropic's web tools) and its policy decision
 cargo run -- config                     # effective configuration
+JEEVES_WEB_PASSWORD=... cargo run -- serve   # dashboard on :8080
 ```
 
 Tool calls that need confirmation are asked on the terminal. When stdin isn't a terminal, they are declined.

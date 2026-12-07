@@ -21,6 +21,7 @@ pub struct Config {
     pub agent: AgentConfig,
     pub pricing: PricingConfig,
     pub chat: ChatConfig,
+    pub web: WebConfig,
     /// Matrix channel for `jeeves serve`; absent means no Matrix.
     pub matrix: Option<MatrixConfig>,
 }
@@ -243,6 +244,34 @@ impl Default for ChatConfig {
             history_turns: 10,
             history_hours: 12,
             confirm_timeout_secs: 600,
+        }
+    }
+}
+
+/// The dashboard and HTTP API served by `jeeves serve`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    /// Address to listen on. The default listens on every interface (LAN and
+    /// Tailscale); use "127.0.0.1:8080" to keep it on this machine.
+    pub listen: String,
+    /// Environment variable with the dashboard password (at least 12
+    /// characters). The API accepts it as a bearer token.
+    pub password_env: String,
+    /// How long a dashboard login lasts.
+    pub session_days: u32,
+    /// How long `POST /api/ask` waits for an answer before returning the
+    /// job as still running.
+    pub api_wait_secs: u64,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:8080".into(),
+            password_env: "JEEVES_WEB_PASSWORD".into(),
+            session_days: 30,
+            api_wait_secs: 60,
         }
     }
 }

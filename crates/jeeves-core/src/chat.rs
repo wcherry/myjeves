@@ -11,14 +11,11 @@ use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 
-use crate::agent::{Agent, JobKind, JobStatus, RunOutcome, RunRequest, Turn};
+use crate::agent::{JobKind, JobStatus, RunOutcome};
 use crate::config::Config;
+use crate::dispatch::{Ask, Dispatcher};
 use crate::policy::{ConfirmRequest, Confirmer};
-use crate::router::{Router, clip};
-use crate::store::Store;
-
-/// Longest earlier answer replayed as history (research reports are long).
-const HISTORY_ANSWER_CHARS: usize = 4000;
+use crate::router::clip;
 
 /// A message from the user on some channel.
 #[derive(Debug, Clone)]
@@ -184,26 +181,16 @@ impl Confirmer for ChatConfirmer {
 }
 
 pub struct ChatService {
-    agent: Arc<Agent>,
-    router: Router,
-    store: Arc<Store>,
+    dispatcher: Dispatcher,
     config: Arc<Config>,
     sink: Arc<dyn ChatSink>,
     confirmations: Arc<Confirmations>,
 }
 
 impl ChatService {
-    pub fn new(
-        agent: Arc<Agent>,
-        router: Router,
-        store: Arc<Store>,
-        config: Arc<Config>,
-        sink: Arc<dyn ChatSink>,
-    ) -> Arc<Self> {
+    pub fn new(dispatcher: Dispatcher, config: Arc<Config>, sink: Arc<dyn ChatSink>) -> Arc<Self> {
         Arc::new(Self {
-            agent,
-            router,
-            store,
+            dispatcher,
             config,
             sink,
             confirmations: Arc::default(),
@@ -221,8 +208,8 @@ impl ChatService {
         }
     }
 
-    /// Handles one message to completion. Background jobs are spawned and
-    /// report back on their own; this returns once they have started.
+    /// Handles one message. Interactive answers are awaited; background
+    /// jobs are acknowledged and report back on their own.
     pub async fn handle_message(self: &Arc<Self>, msg: IncomingMessage) {
         if self.confirmations.has_pending(&msg.conversation)
             && let Some(allow) = parse_answer(&msg.text)
@@ -231,75 +218,47 @@ impl ChatService {
             return;
         }
 
-        let history = self.history(&msg.conversation);
-        let route = self.router.route(&msg.text, &history).await;
-        match route.kind {
-            JobKind::Interactive => self.interactive(&msg, route.prompt, history).await,
-            JobKind::Research => {
-                self.reply(
-                    &msg,
-                    &format!(
-                        "On it: researching *{}*. I'll post the result here when it's done.",
-                        route.title
-                    ),
-                )
-                .await;
-                let this = Arc::clone(self);
-                tokio::spawn(async move { this.research(msg, route.prompt, history).await });
-            }
-        }
-    }
-
-    async fn interactive(&self, msg: &IncomingMessage, prompt: String, history: Vec<Turn>) {
-        self.sink.typing(&msg.conversation, true).await;
-        let confirmer = self.confirmer(msg);
-        let result = self
-            .agent
-            .run_with(
-                RunRequest {
-                    role: self.config.chat.interactive_role.clone(),
-                    prompt,
-                    source: msg.source.clone(),
-                    kind: JobKind::Interactive,
-                    conversation: Some(msg.conversation.clone()),
-                    history,
-                    read_only: false,
-                },
-                &confirmer,
-            )
-            .await;
-        self.sink.typing(&msg.conversation, false).await;
-        self.reply(msg, &reply_text(result)).await;
-    }
-
-    async fn research(&self, msg: IncomingMessage, prompt: String, history: Vec<Turn>) {
-        let confirmer = self.confirmer(&msg);
-        let result = self
-            .agent
-            .run_with(
-                RunRequest {
-                    role: self.config.chat.research_role.clone(),
-                    prompt,
-                    source: msg.source.clone(),
-                    kind: JobKind::Research,
-                    conversation: Some(msg.conversation.clone()),
-                    history,
-                    // Research reads untrusted web pages: no acting on them.
-                    read_only: true,
-                },
-                &confirmer,
-            )
-            .await;
-        self.reply(&msg, &reply_text(result)).await;
-    }
-
-    fn confirmer(&self, msg: &IncomingMessage) -> ChatConfirmer {
-        ChatConfirmer {
+        let confirmer = Arc::new(ChatConfirmer {
             conversation: msg.conversation.clone(),
             reply_to: msg.message_ref.clone(),
             sink: self.sink.clone(),
             confirmations: self.confirmations.clone(),
             timeout: Duration::from_secs(self.config.chat.confirm_timeout_secs),
+        });
+        let ask = Ask {
+            prompt: msg.text.clone(),
+            source: msg.source.clone(),
+            conversation: msg.conversation.clone(),
+        };
+        let job = match self.dispatcher.dispatch(ask, confirmer).await {
+            Ok(job) => job,
+            Err(e) => {
+                self.reply(&msg, &reply_text(Err(e))).await;
+                return;
+            }
+        };
+        match job.kind {
+            JobKind::Interactive => {
+                self.sink.typing(&msg.conversation, true).await;
+                let result = job.wait().await;
+                self.sink.typing(&msg.conversation, false).await;
+                self.reply(&msg, &reply_text(result)).await;
+            }
+            JobKind::Research => {
+                self.reply(
+                    &msg,
+                    &format!(
+                        "On it: researching *{}*. I'll post the result here when it's done.",
+                        job.title
+                    ),
+                )
+                .await;
+                let this = Arc::clone(self);
+                tokio::spawn(async move {
+                    let result = job.wait().await;
+                    this.reply(&msg, &reply_text(result)).await;
+                });
+            }
         }
     }
 
@@ -310,33 +269,6 @@ impl ChatService {
             .await
         {
             tracing::error!(error = %format!("{e:#}"), conversation = msg.conversation, "could not send reply");
-        }
-    }
-
-    /// Recent finished exchanges in the conversation, oldest first.
-    fn history(&self, conversation: &str) -> Vec<Turn> {
-        let chat = &self.config.chat;
-        if chat.history_turns == 0 {
-            return Vec::new();
-        }
-        let since = chrono::Utc::now() - chrono::Duration::hours(i64::from(chat.history_hours));
-        match self
-            .store
-            .conversation_jobs(conversation, &since.to_rfc3339(), chat.history_turns)
-        {
-            Ok(jobs) => jobs
-                .into_iter()
-                .filter_map(|j| {
-                    Some(Turn {
-                        user: j.prompt,
-                        assistant: clip(&j.result?, HISTORY_ANSWER_CHARS),
-                    })
-                })
-                .collect(),
-            Err(e) => {
-                tracing::error!(error = %format!("{e:#}"), "could not load history");
-                Vec::new()
-            }
         }
     }
 }

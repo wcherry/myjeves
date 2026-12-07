@@ -86,6 +86,17 @@ const MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX idx_jobs_conversation ON jobs (conversation, created_at);
     "#,
     ),
+    (
+        "0004_web_sessions",
+        r#"
+    -- Dashboard logins. Only a hash of the cookie value is stored.
+    CREATE TABLE web_sessions (
+        token_hash TEXT PRIMARY KEY NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    );
+    "#,
+    ),
 ];
 
 /// Longest tool output kept in the audit log.
@@ -325,6 +336,37 @@ impl Store {
         let mut jobs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         jobs.reverse();
         Ok(jobs)
+    }
+
+    pub fn create_web_session(&self, token_hash: &str, expires_at: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM web_sessions WHERE expires_at < ?1", [now()])?;
+        conn.execute(
+            "INSERT INTO web_sessions (token_hash, created_at, expires_at) VALUES (?1, ?2, ?3)",
+            params![token_hash, now(), expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a session exists and has not expired.
+    pub fn web_session_valid(&self, token_hash: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM web_sessions WHERE token_hash = ?1 AND expires_at > ?2",
+                params![token_hash, now()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn delete_web_session(&self, token_hash: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM web_sessions WHERE token_hash = ?1",
+            [token_hash],
+        )?;
+        Ok(())
     }
 
     pub fn append_message(&self, job_id: &str, seq: i64, message: &Message) -> Result<()> {
@@ -587,6 +629,19 @@ mod tests {
         assert_eq!(a4.status, "failed");
         assert!(a4.error.unwrap().contains("interrupted"));
         assert_eq!(s.fail_interrupted_jobs().unwrap(), 0);
+    }
+
+    #[test]
+    fn web_sessions_expire_and_log_out() {
+        let s = Store::open_in_memory().unwrap();
+        s.create_web_session("live", "2999-01-01T00:00:00Z")
+            .unwrap();
+        s.create_web_session("old", "2000-01-01T00:00:00Z").unwrap();
+        assert!(s.web_session_valid("live").unwrap());
+        assert!(!s.web_session_valid("old").unwrap());
+        assert!(!s.web_session_valid("unknown").unwrap());
+        s.delete_web_session("live").unwrap();
+        assert!(!s.web_session_valid("live").unwrap());
     }
 
     #[test]

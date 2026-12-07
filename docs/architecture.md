@@ -156,7 +156,7 @@ One chat or voice request goes through the router and then the agent loop with t
 |---|---|---|
 | 0 ✅ | Workspace skeleton, config, SQLite store, audit log, Messages API client + tool loop, `jeeves ask` CLI, cost tracking | — |
 | 1 ✅ | Router, chat service (history, background research jobs with read-only tools, confirmations), Matrix adapter (optional, not deployed) | — |
-| **2: MVP** | **Query + dashboard.** `jeeves serve` runs an Axum server on the LAN/tailnet with a login. One page: ask box (interactive answers inline; research runs in the background and lands in the job list), job list and detail with rendered Markdown reports, confirm/decline prompts for pending actions, usage and cost, audit log. `POST /api/ask` JSON API. Docker image + compose. | — |
+| **2: MVP** ✅ | **Query + dashboard.** `jeeves serve` runs an Axum server on the LAN/tailnet with a login. One page: ask box (interactive answers inline; research runs in the background and lands in the job list), job list and detail with rendered Markdown reports, confirm/decline prompts for pending actions, usage and cost, audit log. `POST /api/ask` JSON API. Docker image + compose. | — |
 | 3 | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
 | 4 | Scheduler (durable, resumable jobs) + research polish | — |
 | 5 | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
@@ -174,6 +174,15 @@ One chat or voice request goes through the router and then the agent loop with t
 - The bot's device is not cross-signed yet, so Element shows it as unverified. Messages still work.
 - Re-scoped afterwards: Matrix is not deployed. The chat service (routing, history, background jobs, confirmations) is channel-independent and is what the dashboard builds on.
 
+### Phase 2 (MVP) notes (as built)
+
+- `jeeves-web`: Axum 0.8 + maud, server-rendered, no JavaScript. Running jobs refresh with `<meta http-equiv="refresh">`. CSP `default-src 'none'`.
+- Every ask is a job. The router picks interactive or research, the job id is recorded before any model call, and the page follows the job. Confirmations wait in memory and show on the job page and home page; unanswered ones are declined after `chat.confirm_timeout_secs`.
+- Auth: one password from the environment (at least 12 characters). Browsers get a random session cookie (`HttpOnly`, `SameSite=Strict`; only its SHA-256 is stored, in `web_sessions`), POSTs with a foreign `Origin` are refused, and failed logins wait 1 s. The API takes the password as a bearer token.
+- Model output is untrusted. Markdown is rendered with raw HTML escaped, only `http`, `https` and `mailto` links allowed, and images turned into links.
+- Conversations: `web` (dashboard), `api` or `api:<name>` (API callers), each with its own history.
+- Docker: `rust:1.95-slim-bookworm` build stage, `debian:bookworm-slim` runtime, non-root user, SQLite in a volume. Matrix is a cargo feature (`--features matrix`) and is off in the image.
+
 ## 10. Open questions
 
 1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.
@@ -181,4 +190,4 @@ One chat or voice request goes through the router and then the agent loop with t
 3. **Home location** for "near me": city/radius to put in config.
 4. **Quiet hours.** When may it notify you? (Mobile-app phase.)
 5. **Monthly API budget** cap. Jobs pause and ask when it's reached.
-6. **Dashboard access.** LAN only, or also over Tailscale? One shared login (password or token) is the plan.
+6. ~~**Dashboard access.**~~ Decided: LAN + Tailscale, one password.

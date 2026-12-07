@@ -9,7 +9,7 @@ use chrono::Datelike;
 use clap::{Parser, Subcommand};
 use jeeves_core::store::UsageTotals;
 use jeeves_core::{
-    Agent, ChatService, Config, ConfirmRequest, Confirmer, DenyAll, JobStatus, Router, RunRequest,
+    Agent, Config, ConfirmRequest, Confirmer, DenyAll, Dispatcher, JobStatus, Router, RunRequest,
     Store, ToolRegistry,
 };
 use jeeves_llm::{ClaudeClient, ClientOptions};
@@ -55,7 +55,7 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Run the service: the Matrix channel, routing and background jobs
+    /// Run the service: dashboard and HTTP API (plus Matrix if built with it)
     Serve,
     /// Print the effective configuration
     Config,
@@ -152,10 +152,14 @@ fn tool_registry() -> Result<ToolRegistry> {
 }
 
 async fn serve(config: Config) -> Result<()> {
-    let matrix_config = config
-        .matrix
-        .clone()
-        .context("no [matrix] section in the config: nothing to serve (see jeeves.example.toml)")?;
+    let password_var = &config.web.password_env;
+    let password = std::env::var(password_var)
+        .ok()
+        .filter(|p| !p.is_empty())
+        .with_context(|| format!("set {password_var} to the dashboard password"))?;
+    let password = jeeves_web::auth::Password::new(&password)
+        .with_context(|| format!("checking {password_var}"))?;
+
     let config = Arc::new(config);
     let llm: Arc<dyn jeeves_llm::LlmBackend> = Arc::new(claude_client(&config)?);
     let store = Arc::new(open_store(&config)?);
@@ -167,7 +171,7 @@ async fn serve(config: Config) -> Result<()> {
         );
     }
 
-    // Chat turns bring their own confirmer; anything else is never confirmed.
+    // Each interface passes its own confirmer per job; this default is unused.
     let agent = Arc::new(Agent::new(
         llm.clone(),
         Arc::new(tool_registry()?),
@@ -175,18 +179,80 @@ async fn serve(config: Config) -> Result<()> {
         config.clone(),
         Arc::new(DenyAll),
     ));
-    let router = Router::new(llm, store.clone(), config.clone());
+    let dispatcher = |llm: Arc<dyn jeeves_llm::LlmBackend>| {
+        Dispatcher::new(
+            agent.clone(),
+            Router::new(llm, store.clone(), config.clone()),
+            store.clone(),
+            config.clone(),
+        )
+    };
 
-    let channel = jeeves_matrix::MatrixChannel::connect(&matrix_config).await?;
-    let chat = ChatService::new(agent, router, store, config.clone(), channel.sink());
-    eprintln!("jeeves: serving Matrix as {}", matrix_config.user_id);
+    let web_state = Arc::new(jeeves_web::AppState {
+        dispatcher: dispatcher(llm.clone()),
+        store: store.clone(),
+        config: config.clone(),
+        confirmations: Arc::default(),
+        password,
+    });
+    let web = jeeves_web::serve(web_state, &config.web.listen);
+    eprintln!("jeeves: dashboard on http://{}", config.web.listen);
+
+    let matrix = matrix_channel(&config, dispatcher(llm));
 
     tokio::select! {
-        result = channel.run(chat) => result,
-        _ = tokio::signal::ctrl_c() => {
+        result = web => result,
+        result = matrix => result,
+        _ = shutdown_signal() => {
             eprintln!("jeeves: shutting down");
             Ok(())
         }
+    }
+}
+
+/// Runs the Matrix channel if it is configured (and compiled in); otherwise
+/// never completes.
+#[cfg(feature = "matrix")]
+async fn matrix_channel(config: &Arc<Config>, dispatcher: Dispatcher) -> Result<()> {
+    let Some(matrix_config) = config.matrix.clone() else {
+        return std::future::pending().await;
+    };
+    let channel = jeeves_matrix::MatrixChannel::connect(&matrix_config).await?;
+    let chat = jeeves_core::ChatService::new(dispatcher, config.clone(), channel.sink());
+    eprintln!("jeeves: serving Matrix as {}", matrix_config.user_id);
+    channel.run(chat).await
+}
+
+#[cfg(not(feature = "matrix"))]
+async fn matrix_channel(config: &Arc<Config>, _dispatcher: Dispatcher) -> Result<()> {
+    if config.matrix.is_some() {
+        tracing::warn!(
+            "[matrix] is configured but this build has no Matrix support (build with --features matrix)"
+        );
+    }
+    std::future::pending().await
+}
+
+/// Ctrl-C, or SIGTERM from `docker stop`.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 

@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::*;
+use crate::agent::Agent;
 use crate::policy::{DenyAll, ToolClass};
+use crate::router::Router;
+use crate::store::Store;
 use crate::tool::{Tool, ToolContext, ToolRegistry};
 
 #[derive(Default)]
@@ -170,8 +173,9 @@ fn harness_with(config: Config, responses: Vec<Value>) -> Harness {
         Arc::new(DenyAll),
     ));
     let router = Router::new(llm.clone(), store.clone(), config.clone());
+    let dispatcher = Dispatcher::new(agent, router, store.clone(), config.clone());
     let sink = Arc::new(RecordingSink::default());
-    let chat = ChatService::new(agent, router, store.clone(), config, sink.clone());
+    let chat = ChatService::new(dispatcher, config, sink.clone());
     Harness {
         chat,
         llm,

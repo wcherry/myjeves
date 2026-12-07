@@ -4,15 +4,17 @@
 pub mod agent;
 pub mod chat;
 pub mod config;
+pub mod dispatch;
 pub mod policy;
 pub mod pricing;
 pub mod router;
 pub mod store;
 pub mod tool;
 
-pub use agent::{Agent, JobKind, JobStatus, RunOutcome, RunRequest, Turn};
+pub use agent::{Agent, JobKind, JobStatus, PreparedJob, RunOutcome, RunRequest, Turn};
 pub use chat::{ChatService, ChatSink, IncomingMessage};
-pub use config::{ChatConfig, Config, MatrixConfig};
+pub use config::{ChatConfig, Config, MatrixConfig, WebConfig};
+pub use dispatch::{Ask, Dispatched, Dispatcher};
 pub use policy::{ConfirmRequest, Confirmer, Decision, DenyAll, PolicyConfig, ToolClass};
 pub use pricing::PricingConfig;
 pub use router::{Route, Router};

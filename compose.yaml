@@ -1,0 +1,23 @@
+# Jeeves on the home server.
+#   cp .env.example .env               # ANTHROPIC_API_KEY, JEEVES_WEB_PASSWORD
+#   cp jeeves.example.toml jeeves.toml  # required: it is mounted into the container
+#   docker compose up -d --build
+# Dashboard: http://<server>:8080 on the LAN, or the server's Tailscale name.
+services:
+  jeeves:
+    build: .
+    image: jeeves:latest
+    container_name: jeeves
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      # All host interfaces: LAN and Tailscale. The dashboard needs the password.
+      - "8080:8080"
+    volumes:
+      - ./jeeves.toml:/app/jeeves.toml:ro
+      - jeeves-data:/app/data
+
+volumes:
+  jeeves-data:

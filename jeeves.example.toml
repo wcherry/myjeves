@@ -76,7 +76,15 @@ history_turns = 10             # earlier exchanges replayed as context...
 history_hours = 12             # ...if they are this recent
 confirm_timeout_secs = 600     # unanswered confirmations are declined
 
-# Matrix channel for `jeeves serve`. Start a message with "research:" to skip
+# Dashboard and HTTP API (`jeeves serve`). The password comes from the
+# environment (.env); the API takes it as a bearer token.
+[web]
+listen = "0.0.0.0:8080"          # LAN + Tailscale; "127.0.0.1:8080" for this machine only
+password_env = "JEEVES_WEB_PASSWORD"
+session_days = 30
+api_wait_secs = 60               # POST /api/ask waits this long for an answer
+
+# Optional Matrix channel (needs a build with `--features matrix`). Start a message with "research:" to skip
 # the router and start a background job directly.
 # [matrix]
 # homeserver_url = "https://matrix.example.org"

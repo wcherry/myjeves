@@ -115,6 +115,20 @@ struct LoopResult {
     cost_usd: Option<f64>,
 }
 
+/// A job that has been recorded but not run yet (see [`Agent::prepare`]).
+#[derive(Debug)]
+pub struct PreparedJob {
+    pub job_id: String,
+    role: RoleConfig,
+    request: RunRequest,
+}
+
+impl PreparedJob {
+    pub fn request(&self) -> &RunRequest {
+        &self.request
+    }
+}
+
 /// Per-job state threaded through the loop.
 struct Run<'a> {
     job_id: &'a str,
@@ -161,6 +175,15 @@ impl Agent {
         request: RunRequest,
         confirmer: &dyn Confirmer,
     ) -> Result<RunOutcome> {
+        let job = self.prepare(request)?;
+        self.execute(job, confirmer).await
+    }
+
+    /// Validates the request and records the job as `running`, so its id
+    /// can be shown before any model call is made. Run it with [`execute`].
+    ///
+    /// [`execute`]: Agent::execute
+    pub fn prepare(&self, request: RunRequest) -> Result<PreparedJob> {
         let role = self
             .config
             .llm
@@ -184,7 +207,22 @@ impl Agent {
             prompt: &request.prompt,
             conversation: request.conversation.as_deref(),
         })?;
+        Ok(PreparedJob {
+            job_id,
+            role,
+            request,
+        })
+    }
 
+    /// Runs a prepared job to completion and records the outcome. A failed
+    /// job is stored (status `failed`, with the error) before the error is
+    /// returned.
+    pub async fn execute(&self, job: PreparedJob, confirmer: &dyn Confirmer) -> Result<RunOutcome> {
+        let PreparedJob {
+            job_id,
+            role,
+            request,
+        } = job;
         let run = Run {
             job_id: &job_id,
             request: &request,

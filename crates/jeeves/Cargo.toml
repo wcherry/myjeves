@@ -10,10 +10,15 @@ publish.workspace = true
 name = "jeeves"
 path = "src/main.rs"
 
+[features]
+# The Matrix channel is optional (not part of the MVP) and heavy to build.
+matrix = ["dep:jeeves-matrix"]
+
 [dependencies]
 jeeves-core.workspace = true
 jeeves-llm.workspace = true
-jeeves-matrix.workspace = true
+jeeves-matrix = { workspace = true, optional = true }
+jeeves-web.workspace = true
 jeeves-tools.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

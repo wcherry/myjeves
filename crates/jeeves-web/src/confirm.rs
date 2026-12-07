@@ -1,0 +1,179 @@
+//! Confirmations answered on the dashboard. A job that needs approval waits
+//! here until someone clicks Allow or Decline, or the timeout declines it.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use jeeves_core::{ConfirmRequest, Confirmer};
+use tokio::sync::oneshot;
+
+/// What the dashboard shows for a pending confirmation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingView {
+    pub id: u64,
+    pub job_id: String,
+    pub tool: String,
+    pub class: String,
+    pub input: String,
+    pub asked_at: chrono::DateTime<chrono::Utc>,
+}
+
+struct Pending {
+    view: PendingView,
+    answer: oneshot::Sender<bool>,
+}
+
+#[derive(Default)]
+pub struct WebConfirmations {
+    pending: Mutex<BTreeMap<u64, Pending>>,
+    next_id: AtomicU64,
+}
+
+impl WebConfirmations {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Pending>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn add(&self, request: &ConfirmRequest) -> (u64, oneshot::Receiver<bool>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = oneshot::channel();
+        let input = serde_json::to_string_pretty(&request.input)
+            .unwrap_or_else(|_| request.input.to_string());
+        self.lock().insert(
+            id,
+            Pending {
+                view: PendingView {
+                    id,
+                    job_id: request.job_id.clone(),
+                    tool: request.tool.clone(),
+                    class: request.class.as_str().replace('_', " "),
+                    input,
+                    asked_at: chrono::Utc::now(),
+                },
+                answer: tx,
+            },
+        );
+        (id, rx)
+    }
+
+    /// All pending confirmations, oldest first.
+    pub fn list(&self) -> Vec<PendingView> {
+        self.lock().values().map(|p| p.view.clone()).collect()
+    }
+
+    pub fn for_job(&self, job_id: &str) -> Vec<PendingView> {
+        self.list()
+            .into_iter()
+            .filter(|p| p.job_id == job_id)
+            .collect()
+    }
+
+    /// Answers a confirmation. Returns its job id, or `None` if it no longer
+    /// exists (answered, expired, or the job ended).
+    pub fn answer(&self, id: u64, allow: bool) -> Option<String> {
+        let pending = self.lock().remove(&id)?;
+        pending
+            .answer
+            .send(allow)
+            .ok()
+            .map(|()| pending.view.job_id)
+    }
+
+    fn remove(&self, id: u64) {
+        self.lock().remove(&id);
+    }
+}
+
+pub struct WebConfirmer {
+    pub confirmations: Arc<WebConfirmations>,
+    pub timeout: Duration,
+}
+
+#[async_trait]
+impl Confirmer for WebConfirmer {
+    async fn confirm(&self, request: &ConfirmRequest) -> bool {
+        let (id, answer) = self.confirmations.add(request);
+        match tokio::time::timeout(self.timeout, answer).await {
+            Ok(Ok(allow)) => allow,
+            Ok(Err(_)) => false,
+            Err(_) => {
+                self.confirmations.remove(id);
+                tracing::info!(
+                    job_id = request.job_id,
+                    tool = request.tool,
+                    "confirmation expired; declined"
+                );
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jeeves_core::ToolClass;
+    use serde_json::json;
+
+    fn request(job: &str) -> ConfirmRequest {
+        ConfirmRequest {
+            job_id: job.into(),
+            tool: "unlock".into(),
+            class: ToolClass::Sensitive,
+            input: json!({"entity": "lock.front_door"}),
+        }
+    }
+
+    async fn wait_for_pending(c: &WebConfirmations) -> PendingView {
+        for _ in 0..100 {
+            if let Some(p) = c.list().into_iter().next() {
+                return p;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no pending confirmation");
+    }
+
+    #[tokio::test]
+    async fn allow_and_decline() {
+        for allow in [true, false] {
+            let confirmations = Arc::new(WebConfirmations::default());
+            let confirmer = WebConfirmer {
+                confirmations: confirmations.clone(),
+                timeout: Duration::from_secs(5),
+            };
+            let task = tokio::spawn(async move { confirmer.confirm(&request("job-1")).await });
+            let pending = wait_for_pending(&confirmations).await;
+            assert_eq!(pending.class, "sensitive");
+            assert!(pending.input.contains("lock.front_door"));
+            assert_eq!(confirmations.for_job("job-1").len(), 1);
+            assert!(confirmations.for_job("job-2").is_empty());
+
+            assert_eq!(
+                confirmations.answer(pending.id, allow).as_deref(),
+                Some("job-1")
+            );
+            assert_eq!(task.await.unwrap(), allow);
+            assert!(confirmations.list().is_empty());
+            assert_eq!(
+                confirmations.answer(pending.id, true),
+                None,
+                "answered once"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_declines_and_clears() {
+        let confirmations = Arc::new(WebConfirmations::default());
+        let confirmer = WebConfirmer {
+            confirmations: confirmations.clone(),
+            timeout: Duration::from_millis(10),
+        };
+        assert!(!confirmer.confirm(&request("job-1")).await);
+        assert!(confirmations.list().is_empty());
+    }
+}

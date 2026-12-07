@@ -1,0 +1,6 @@
+target
+data
+.env
+jeeves.toml
+.git
+.DS_Store
