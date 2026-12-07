@@ -84,6 +84,15 @@ password_env = "JEEVES_WEB_PASSWORD"
 session_days = 30
 api_wait_secs = 60               # POST /api/ask waits this long for an answer
 
+# Home Assistant. Enabled when both environment variables are set (.env).
+[home_assistant]
+url_env = "JEEVES_HA_URL"
+token_env = "JEEVES_HA_TOKEN"
+# Entities that always need your confirmation, on top of locks, alarms,
+# sirens, valves and garage/gate/door covers. `*` matches anything.
+confirm_entities = []            # e.g. ["button.*dishwasher*", "switch.space_heater"]
+index_refresh_secs = 300
+
 # Optional Matrix channel (needs a build with `--features matrix`). Start a message with "research:" to skip
 # the router and start a background job directly.
 # [matrix]

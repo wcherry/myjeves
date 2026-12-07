@@ -145,9 +145,26 @@ fn claude_client(config: &Config) -> Result<ClaudeClient> {
     )?)
 }
 
-fn tool_registry() -> Result<ToolRegistry> {
+async fn tool_registry(config: &Config) -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::new();
     jeeves_tools::register_builtin(&mut tools)?;
+    match jeeves_ha::Ha::from_env(&config.home_assistant)? {
+        Some(ha) => {
+            // Load the entity index now so the first call can be classified.
+            match ha.load().await {
+                Ok(index) => tracing::info!(entities = index.len(), "Home Assistant connected"),
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "Home Assistant not reachable yet")
+                }
+            }
+            jeeves_ha::register(&mut tools, Arc::new(ha))?;
+        }
+        None => tracing::info!(
+            "Home Assistant not configured (set {} and {})",
+            config.home_assistant.url_env,
+            config.home_assistant.token_env
+        ),
+    }
     Ok(tools)
 }
 
@@ -174,7 +191,7 @@ async fn serve(config: Config) -> Result<()> {
     // Each interface passes its own confirmer per job; this default is unused.
     let agent = Arc::new(Agent::new(
         llm.clone(),
-        Arc::new(tool_registry()?),
+        Arc::new(tool_registry(&config).await?),
         store.clone(),
         config.clone(),
         Arc::new(DenyAll),
@@ -258,7 +275,7 @@ async fn shutdown_signal() {
 
 async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
     let client = claude_client(&config)?;
-    let tools = tool_registry()?;
+    let tools = tool_registry(&config).await?;
 
     let confirmer: Arc<dyn Confirmer> = if std::io::stdin().is_terminal() {
         Arc::new(TerminalConfirmer)

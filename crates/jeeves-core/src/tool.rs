@@ -27,7 +27,18 @@ pub trait Tool: Send + Sync {
     fn classify(&self, _input: &Value) -> ToolClass {
         self.class()
     }
+    /// True for tools that read the user's private data (home state,
+    /// calendar). Read-only jobs, which handle untrusted web content, don't
+    /// get them, so injected instructions can't copy that data out.
+    fn reads_private_data(&self) -> bool {
+        false
+    }
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<String>;
+}
+
+/// Whether a read-only job (research, watchers) may use `tool`.
+pub fn usable_read_only(tool: &dyn Tool) -> bool {
+    tool.class() == ToolClass::Read && !tool.reads_private_data()
 }
 
 #[derive(Default)]

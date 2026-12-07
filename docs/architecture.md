@@ -157,7 +157,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 0 ✅ | Workspace skeleton, config, SQLite store, audit log, Messages API client + tool loop, `jeeves ask` CLI, cost tracking | — |
 | 1 ✅ | Router, chat service (history, background research jobs with read-only tools, confirmations), Matrix adapter (optional, not deployed) | — |
 | **2: MVP** ✅ | **Query + dashboard.** `jeeves serve` runs an Axum server on the LAN/tailnet with a login. One page: ask box (interactive answers inline; research runs in the background and lands in the job list), job list and detail with rendered Markdown reports, confirm/decline prompts for pending actions, usage and cost, audit log. `POST /api/ask` JSON API. Docker image + compose. | — |
-| 3 | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
+| 3 ✅ | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
 | 4 | Scheduler (durable, resumable jobs) + research polish | — |
 | 5 | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
 | 6 | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
@@ -182,6 +182,16 @@ One chat or voice request goes through the router and then the agent loop with t
 - Model output is untrusted. Markdown is rendered with raw HTML escaped, only `http`, `https` and `mailto` links allowed, and images turned into links.
 - Conversations: `web` (dashboard), `api` or `api:<name>` (API callers), each with its own history.
 - Docker: `rust:1.95-slim-bookworm` build stage, `debian:bookworm-slim` runtime, non-root user, SQLite in a volume. Matrix is a cargo feature (`--features matrix`) and is off in the image.
+
+### Phase 3 (Home Assistant) notes (as built)
+
+- `jeeves-ha`: REST only for now (the WebSocket comes with event reactions). Areas come from the template API (`area_name()`), so no WebSocket registry calls are needed.
+- Tools: `ha_find_entities` (search, or an overview of areas, counts, scenes, scripts and automations), `ha_get_state`, `ha_call_service`, `ha_get_automation`, `ha_save_automation`, `ha_delete_automation`.
+- The entity index is cached (`index_refresh_secs`, reloaded after any change) and loaded at startup, because classification is synchronous and uses it.
+- Classification fails closed: unknown entities, unknown service domains, area/device/floor/label targets, `all`, device actions and templated action names are **sensitive** (confirm). `homeassistant.turn_on`/`turn_off` take the class of their entities, so a generic call on a lock still asks. `notify.*` is external-facing; `homeassistant.restart`/`stop` are destructive.
+- Automations are classified by the most consequential action anywhere inside (including `choose`/`if`/`repeat` branches). New ones get `jeeves_<alias>_<timestamp>` ids; changing or deleting an automation without the `jeeves_` prefix is destructive (confirm).
+- Running an existing script or scene is a reversible write, as the policy table says. Jeeves can't see inside scripts, so a script that unlocks a door would run without asking: add such scripts to `confirm_entities`.
+- Tools that read private data (`reads_private_data()`) are kept from read-only jobs as well as write tools, so injected instructions in a web page can't read home state and send it out through a fetch.
 
 ## 10. Open questions
 

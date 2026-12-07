@@ -1717,6 +1717,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "jeeves-core",
+ "jeeves-ha",
  "jeeves-llm",
  "jeeves-matrix",
  "jeeves-tools",
@@ -1743,6 +1744,23 @@ dependencies = [
  "toml 0.8.23",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "jeeves-ha"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "chrono",
+ "dotenvy",
+ "jeeves-core",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

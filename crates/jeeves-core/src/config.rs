@@ -22,6 +22,7 @@ pub struct Config {
     pub pricing: PricingConfig,
     pub chat: ChatConfig,
     pub web: WebConfig,
+    pub home_assistant: HomeAssistantConfig,
     /// Matrix channel for `jeeves serve`; absent means no Matrix.
     pub matrix: Option<MatrixConfig>,
 }
@@ -244,6 +245,33 @@ impl Default for ChatConfig {
             history_turns: 10,
             history_hours: 12,
             confirm_timeout_secs: 600,
+        }
+    }
+}
+
+/// Home Assistant. Enabled when both environment variables are set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HomeAssistantConfig {
+    /// Environment variable with the base URL, e.g. "http://10.0.0.184:8123".
+    pub url_env: String,
+    /// Environment variable with a long-lived access token.
+    pub token_env: String,
+    /// Entities that always need confirmation, as patterns with `*`
+    /// (e.g. "button.*dishwasher*"). Locks, alarms, sirens, valves and
+    /// garage/gate/door covers need it anyway.
+    pub confirm_entities: Vec<String>,
+    /// How long the entity list (names, areas, states) is cached.
+    pub index_refresh_secs: u64,
+}
+
+impl Default for HomeAssistantConfig {
+    fn default() -> Self {
+        Self {
+            url_env: "JEEVES_HA_URL".into(),
+            token_env: "JEEVES_HA_TOKEN".into(),
+            confirm_entities: Vec::new(),
+            index_refresh_secs: 300,
         }
     }
 }

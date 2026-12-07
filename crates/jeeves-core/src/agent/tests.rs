@@ -57,6 +57,7 @@ struct CountingTool {
     class: ToolClass,
     calls: AtomicUsize,
     fail: bool,
+    private: bool,
 }
 
 impl CountingTool {
@@ -66,6 +67,7 @@ impl CountingTool {
             class,
             calls: AtomicUsize::new(0),
             fail: false,
+            private: false,
         })
     }
 }
@@ -83,6 +85,9 @@ impl Tool for CountingTool {
     }
     fn class(&self) -> ToolClass {
         self.class
+    }
+    fn reads_private_data(&self) -> bool {
+        self.private
     }
     async fn call(&self, _input: Value, _ctx: &ToolContext) -> Result<String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -352,6 +357,7 @@ async fn tool_errors_and_unknown_tools_go_back_to_the_model() {
         class: ToolClass::ReversibleWrite,
         calls: AtomicUsize::new(0),
         fail: true,
+        private: false,
     });
     let h = harness(
         vec![
@@ -624,19 +630,27 @@ async fn history_is_replayed_before_the_new_prompt() {
 async fn read_only_jobs_see_and_run_only_read_tools() {
     let read = CountingTool::new("lookup", ToolClass::Read);
     let write = CountingTool::new("lights", ToolClass::ReversibleWrite);
+    let home = Arc::new(CountingTool {
+        name: "home_state",
+        class: ToolClass::Read,
+        calls: AtomicUsize::new(0),
+        fail: false,
+        private: true,
+    });
     let h = harness(
         vec![
             response(
                 "tool_use",
                 json!([
                     {"type": "tool_use", "id": "t1", "name": "lookup", "input": {}},
-                    // Not offered, but a model could still name it.
-                    {"type": "tool_use", "id": "t2", "name": "lights", "input": {}}
+                    // Not offered, but a model could still name them.
+                    {"type": "tool_use", "id": "t2", "name": "lights", "input": {}},
+                    {"type": "tool_use", "id": "t3", "name": "home_state", "input": {}}
                 ]),
             ),
             response("end_turn", json!([{"type": "text", "text": "done"}])),
         ],
-        vec![read.clone(), write.clone()],
+        vec![read.clone(), write.clone(), home.clone()],
         Arc::new(AllowAll),
     );
     h.agent
@@ -656,10 +670,16 @@ async fn read_only_jobs_see_and_run_only_read_tools() {
         .collect();
     assert!(offered.contains(&"lookup"));
     assert!(!offered.contains(&"lights"));
+    assert!(
+        !offered.contains(&"home_state"),
+        "private data is not offered"
+    );
     assert_eq!(read.calls.load(Ordering::SeqCst), 1);
     assert_eq!(write.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(home.calls.load(Ordering::SeqCst), 0);
     let results = &reqs[1].messages.last().unwrap().content;
     assert_eq!(results[1]["is_error"], true);
+    assert_eq!(results[2]["is_error"], true);
 }
 
 #[tokio::test]

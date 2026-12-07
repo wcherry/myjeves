@@ -13,10 +13,10 @@ pub mod tool;
 
 pub use agent::{Agent, JobKind, JobStatus, PreparedJob, RunOutcome, RunRequest, Turn};
 pub use chat::{ChatService, ChatSink, IncomingMessage};
-pub use config::{ChatConfig, Config, MatrixConfig, WebConfig};
+pub use config::{ChatConfig, Config, HomeAssistantConfig, MatrixConfig, WebConfig};
 pub use dispatch::{Ask, Dispatched, Dispatcher};
 pub use policy::{ConfirmRequest, Confirmer, Decision, DenyAll, PolicyConfig, ToolClass};
 pub use pricing::PricingConfig;
 pub use router::{Route, Router};
 pub use store::Store;
-pub use tool::{Tool, ToolContext, ToolRegistry};
+pub use tool::{Tool, ToolContext, ToolRegistry, usable_read_only};

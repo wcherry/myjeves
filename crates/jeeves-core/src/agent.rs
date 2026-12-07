@@ -68,8 +68,9 @@ pub struct RunRequest {
     pub conversation: Option<String>,
     /// Earlier exchanges in the conversation, oldest first.
     pub history: Vec<Turn>,
-    /// Offer and allow only read-class tools. Used for jobs that read
-    /// untrusted web content, so injected instructions can't act.
+    /// Offer and allow only read-class tools that don't read private data.
+    /// Used for jobs that read untrusted web content, so injected
+    /// instructions can neither act nor copy private data out.
     pub read_only: bool,
 }
 
@@ -274,7 +275,7 @@ impl Agent {
 
         let mut tools = self
             .tools
-            .definitions_where(|t| !read_only || t.class() == ToolClass::Read);
+            .definitions_where(|t| !read_only || crate::tool::usable_read_only(t));
         let tc = &self.config.tools;
         if tc.web_search {
             let mut search = json!({"type": "web_search_20260318", "name": "web_search", "max_uses": tc.web_max_uses});
@@ -479,7 +480,9 @@ impl Agent {
                 let class = tool.classify(&tool_use.input);
                 audit.class = Some(class.as_str().into());
 
-                let decision = if run.request.read_only && class != ToolClass::Read {
+                let decision = if run.request.read_only
+                    && (class != ToolClass::Read || !crate::tool::usable_read_only(tool.as_ref()))
+                {
                     Decision::Deny
                 } else {
                     self.config.policy.decide(class)

@@ -36,4 +36,5 @@ matrix-sdk = { version = "0.18", default-features = false, features = [
 ] }
 jeeves-matrix = { path = "crates/jeeves-matrix" }
 jeeves-web = { path = "crates/jeeves-web" }
+jeeves-ha = { path = "crates/jeeves-ha" }
 uuid = { version = "1", features = ["v7"] }
