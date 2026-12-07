@@ -24,6 +24,7 @@ pub struct Config {
     pub web: WebConfig,
     pub home_assistant: HomeAssistantConfig,
     pub scheduler: SchedulerConfig,
+    pub neutrino: NeutrinoConfig,
     /// Matrix channel for `jeeves serve`; absent means no Matrix.
     pub matrix: Option<MatrixConfig>,
 }
@@ -246,6 +247,29 @@ impl Default for ChatConfig {
             history_turns: 10,
             history_hours: 12,
             confirm_timeout_secs: 600,
+        }
+    }
+}
+
+/// Neutrino calendar, tasks and reminders. Enabled when both environment
+/// variables are set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NeutrinoConfig {
+    /// Environment variable with the server URL, e.g. "https://neutrino.example".
+    pub url_env: String,
+    /// Environment variable with a personal access token (`ntp_…`).
+    pub token_env: String,
+    /// Most tasks one `tasks_save` call may create or change (plans).
+    pub max_batch: usize,
+}
+
+impl Default for NeutrinoConfig {
+    fn default() -> Self {
+        Self {
+            url_env: "JEEVES_NEUTRINO_URL".into(),
+            token_env: "JEEVES_NEUTRINO_TOKEN".into(),
+            max_batch: 60,
         }
     }
 }

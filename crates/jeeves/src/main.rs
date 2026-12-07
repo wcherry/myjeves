@@ -175,8 +175,37 @@ fn schedules(
     Arc::new(Schedules::new(store.clone(), config.clone(), sun))
 }
 
+/// Connects to Neutrino if it is configured, checking the token once.
+async fn connect_neutrino(
+    config: &Config,
+    store: &Arc<Store>,
+) -> Result<Option<Arc<jeeves_neutrino::Neutrino>>> {
+    let Some(n) = jeeves_neutrino::Neutrino::from_env(&config.neutrino, store.clone())? else {
+        tracing::info!(
+            "Neutrino not configured (set {} and {})",
+            config.neutrino.url_env,
+            config.neutrino.token_env
+        );
+        return Ok(None);
+    };
+    match (n.calendars().await, n.task_lists().await) {
+        (Ok(c), Ok(l)) => {
+            tracing::info!(
+                calendars = c.len(),
+                task_lists = l.len(),
+                "Neutrino connected"
+            )
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::warn!(error = %format!("{e:#}"), "Neutrino not reachable or token limited")
+        }
+    }
+    Ok(Some(Arc::new(n)))
+}
+
 fn tool_registry(
     ha: &Option<Arc<jeeves_ha::Ha>>,
+    neutrino: &Option<Arc<jeeves_neutrino::Neutrino>>,
     schedules: &Arc<Schedules>,
 ) -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::new();
@@ -184,6 +213,9 @@ fn tool_registry(
     jeeves_tools::schedule::register(&mut tools, schedules.clone())?;
     if let Some(ha) = ha {
         jeeves_ha::register(&mut tools, ha.clone())?;
+    }
+    if let Some(n) = neutrino {
+        jeeves_neutrino::register(&mut tools, n.clone())?;
     }
     Ok(tools)
 }
@@ -209,11 +241,12 @@ async fn serve(config: Config) -> Result<()> {
     }
 
     let ha = connect_ha(&config).await?;
+    let neutrino = connect_neutrino(&config, &store).await?;
     let schedules = schedules(&config, &store, &ha);
     // Each interface passes its own confirmer per job; this default is unused.
     let agent = Arc::new(Agent::new(
         llm.clone(),
-        Arc::new(tool_registry(&ha, &schedules)?),
+        Arc::new(tool_registry(&ha, &neutrino, &schedules)?),
         store.clone(),
         config.clone(),
         Arc::new(DenyAll),
@@ -330,7 +363,8 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
     let config = Arc::new(config);
     let store = Arc::new(open_store(&config)?);
     let ha = connect_ha(&config).await?;
-    let tools = tool_registry(&ha, &schedules(&config, &store, &ha))?;
+    let neutrino = connect_neutrino(&config, &store).await?;
+    let tools = tool_registry(&ha, &neutrino, &schedules(&config, &store, &ha))?;
 
     let confirmer: Arc<dyn Confirmer> = if std::io::stdin().is_terminal() {
         Arc::new(TerminalConfirmer)

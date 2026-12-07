@@ -159,7 +159,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | **2: MVP** ✅ | **Query + dashboard.** `jeeves serve` runs an Axum server on the LAN/tailnet with a login. One page: ask box (interactive answers inline; research runs in the background and lands in the job list), job list and detail with rendered Markdown reports, confirm/decline prompts for pending actions, usage and cost, audit log. `POST /api/ask` JSON API. Docker image + compose. | — |
 | 3 ✅ | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
 | 4 ✅ | Scheduler (durable, resumable jobs) + research polish | — |
-| 5 | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
+| 5 ✅ | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
 | 6 | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
 | 7 | Mobile app: push, confirmations on the go; then watchers (Gladwell) and coach check-ins, which depend on push | — |
 | 8 | MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
@@ -205,10 +205,19 @@ One chat or voice request goes through the router and then the agent loop with t
 - Tools: `schedule_create` (returns the next three runs so the model can check its cron), `schedule_list`, `schedule_update`, `schedule_delete`. Dashboard: a Schedules section with Pause, Resume, Run now and Delete; jobs link to their schedule. CLI: `jeeves schedules`.
 - "Research polish" beyond re-running interrupted jobs is not done yet: there's no task budget and reports aren't saved to Neutrino. Both wait for phase 5/8.
 
+### Phase 5 (Neutrino) notes (as built)
+
+- **REST, not CalDAV.** neutrino#361 (PR #362) opened the calendar, task and reminder REST endpoints to personal access tokens (`Authorization: Bearer ntp_…`, scoped per calendar and task list; out-of-scope resources answer 404). JSON is simpler and safer than iCalendar over WebDAV. CalDAV stays available for other clients.
+- `jeeves-neutrino` tools: `calendar_events`, `calendar_save_event`, `calendar_delete_event`, `tasks_list`, `tasks_save` (up to 60 per call, with `remind_at` creating linked reminders), `tasks_delete`, `reminders_list`, `reminder_save`, `reminder_delete`. Times are local in and out and are sent as ISO 8601 UTC; date-only values are midnight UTC. Recurring events carry the IANA zone (`TZ`).
+- Policy: `created_items` (SQLite) records what Jeeves created. Creating, and changing or deleting Jeeves's own items, are reversible writes. Changing or deleting the user's items is destructive (confirm), except ticking a task or reminder done. Events with attendees are external-facing (confirm), in case invitations go out.
+- Plans: a research job writes the plan (read-only, so the web can't steer writes); the user's follow-up ("add it to my Hold'em list") is an interactive job that writes the tasks in one `tasks_save` call. Tokens can't create task lists or calendars, so the user makes the list.
+- Reminders need `calendar:write`, even for task reminders (Neutrino checks it on the route). Without it, tasks are still created and the result says the reminder failed.
+- The coach (daily check-ins that adjust the plan) waits for the mobile app. A scheduled task job can already review the list and rewrite future tasks.
+
 ## 10. Open questions
 
 1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.
-2. **Phase-4 interim.** Until #361 lands, should myjeves use a Neutrino **app password** for CalDAV, or wait for PATs?
+2. ~~**Phase-4 interim.**~~ Moot: #361 landed (PR #362), and Jeeves uses its personal access tokens over REST.
 3. **Home location** for "near me": city/radius to put in config.
 4. **Quiet hours.** When may it notify you? (Mobile-app phase.)
 5. **Monthly API budget** cap. Jobs pause and ask when it's reached.

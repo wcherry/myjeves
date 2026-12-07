@@ -4,7 +4,7 @@ A self-hosted personal assistant: background research, scheduling, Home Assistan
 
 See [docs/architecture.md](docs/architecture.md) for the design and the phased plan.
 
-## Status: phase 4 (scheduler)
+## Status: phase 5 (Neutrino calendar, tasks and reminders)
 
 What exists so far:
 
@@ -19,6 +19,7 @@ What exists so far:
   - Dispatcher: routes a request, adds conversation history, and starts the job (shared by every interface)
   - Chat service for chat channels (confirmations by reaction or yes/no reply)
 - **`jeeves-ha`**: Home Assistant tools: find entities, read state, call services, and create `jeeves_` automations. Every call is classified (lights and scenes run; locks, alarms, garage doors and your `confirm_entities` ask first).
+- **`jeeves-neutrino`**: Neutrino calendar, tasks and reminders over its REST API with a scoped personal access token. Creating things and changing Jeeves's own items just happens; changing or deleting your own items asks first (ticking things done doesn't), and so do events with attendees.
 - **`jeeves-web`**: the dashboard and HTTP API. Server-rendered pages with no JavaScript and a strict Content-Security-Policy; model output is rendered as sanitised Markdown.
 - **`jeeves-matrix`**: an optional Matrix channel (`matrix-sdk`, end-to-end encryption supported). Not part of the MVP.
 - **`jeeves-tools`**: built-in tools (`current_time` for now). Anthropic's web search and fetch run server-side.
@@ -41,6 +42,12 @@ The dashboard: ask box, jobs (running jobs refresh by themselves), each job's an
 Add `JEEVES_HA_URL` and `JEEVES_HA_TOKEN` to `.env` (token: HA profile → Security → Long-lived access tokens). Then ask things like "dim the den reading lights to 30%", "what's playing in the living room?" or "turn the bedroom light on slowly 30 minutes before sunrise every day". Timed requests become HA automations with ids starting `jeeves_`, so they keep working when Jeeves is down. Research jobs never get the HA tools.
 
 Check the connection without the model: `cargo run -p jeeves-ha --example ha_probe`.
+
+### Neutrino (calendar, tasks, reminders)
+
+In Neutrino, open Settings → Security → Access tokens and create a token for Jeeves. Give it `calendar:read` and `calendar:write` (reminders need calendar write) and `tasks:read` and `tasks:write`, on everything or on chosen calendars and lists. Put the URL and token in `.env` (`JEEVES_NEUTRINO_URL`, `JEEVES_NEUTRINO_TOKEN`). Check it with `cargo run -p jeeves-neutrino --example neutrino_probe`.
+
+Then: "what's on my calendar this week?", "add a dentist appointment Tuesday at 10", "remind me to call mum at 5", "add milk to Groceries". Plans take two steps: ask for the plan (a research job), then "add it to my Hold'em plan list". The second, interactive step writes dated tasks with reminders, and they show up on your phone. Tokens can't create lists or calendars: make the list in Neutrino first, or Jeeves uses the inbox (which needs `tasks:write` on all lists).
 
 ### Schedules
 

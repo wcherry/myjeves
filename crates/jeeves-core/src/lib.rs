@@ -16,7 +16,8 @@ pub mod tool;
 pub use agent::{Agent, JobKind, JobStatus, PreparedJob, RunOutcome, RunRequest, Turn};
 pub use chat::{ChatService, ChatSink, IncomingMessage};
 pub use config::{
-    ChatConfig, Config, HomeAssistantConfig, MatrixConfig, SchedulerConfig, WebConfig,
+    ChatConfig, Config, HomeAssistantConfig, MatrixConfig, NeutrinoConfig, SchedulerConfig,
+    WebConfig,
 };
 pub use dispatch::{Ask, Dispatched, Dispatcher, Start};
 pub use policy::{ConfirmRequest, Confirmer, Decision, DenyAll, PolicyConfig, ToolClass};

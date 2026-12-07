@@ -1731,6 +1731,7 @@ dependencies = [
  "jeeves-ha",
  "jeeves-llm",
  "jeeves-matrix",
+ "jeeves-neutrino",
  "jeeves-tools",
  "jeeves-web",
  "serde_json",
@@ -1796,6 +1797,24 @@ dependencies = [
  "async-trait",
  "jeeves-core",
  "matrix-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "jeeves-neutrino"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "chrono",
+ "dotenvy",
+ "iana-time-zone",
+ "jeeves-core",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tokio",

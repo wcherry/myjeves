@@ -20,6 +20,7 @@ jeeves-llm.workspace = true
 jeeves-matrix = { workspace = true, optional = true }
 jeeves-web.workspace = true
 jeeves-ha.workspace = true
+jeeves-neutrino.workspace = true
 jeeves-tools.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

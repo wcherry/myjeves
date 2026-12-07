@@ -104,6 +104,14 @@ token_env = "JEEVES_HA_TOKEN"
 confirm_entities = []            # e.g. ["button.*dishwasher*", "switch.space_heater"]
 index_refresh_secs = 300
 
+# Neutrino calendar, tasks and reminders. Enabled when both environment
+# variables are set (.env). The token's scopes decide which calendars and
+# task lists Jeeves sees.
+[neutrino]
+url_env = "JEEVES_NEUTRINO_URL"
+token_env = "JEEVES_NEUTRINO_TOKEN"
+max_batch = 60                   # most tasks one call may create (plans)
+
 # Optional Matrix channel (needs a build with `--features matrix`). Start a message with "research:" to skip
 # the router and start a background job directly.
 # [matrix]

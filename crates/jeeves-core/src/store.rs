@@ -122,6 +122,19 @@ const MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX jobs_schedule ON jobs (schedule_id, created_at);
     "#,
     ),
+    (
+        "0006_created_items",
+        r#"
+    CREATE TABLE created_items (
+        system     TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        id         TEXT NOT NULL,
+        job_id     TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (system, kind, id)
+    );
+    "#,
+    ),
 ];
 
 /// Columns read into a `JobRow`, in `job_from_row` order.
@@ -390,6 +403,45 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![schedule_id, limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // -------------------------------------------------------- created items
+
+    /// Remembers that Jeeves created an item in another system (a Neutrino
+    /// event, task or reminder), so changing it later needs no confirmation.
+    pub fn record_created(
+        &self,
+        system: &str,
+        kind: &str,
+        id: &str,
+        job_id: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO created_items (system, kind, id, job_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![system, kind, id, job_id, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_created(&self, system: &str, kind: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM created_items WHERE system = ?1 AND kind = ?2 AND id = ?3",
+                params![system, kind, id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn forget_created(&self, system: &str, kind: &str, id: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM created_items WHERE system = ?1 AND kind = ?2 AND id = ?3",
+            params![system, kind, id],
+        )?;
+        Ok(())
     }
 
     // ------------------------------------------------------------ schedules
@@ -796,6 +848,19 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+    }
+
+    #[test]
+    fn created_items_are_remembered() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(!s.is_created("neutrino", "event", "e1").unwrap());
+        s.record_created("neutrino", "event", "e1", Some("job"))
+            .unwrap();
+        s.record_created("neutrino", "event", "e1", None).unwrap();
+        assert!(s.is_created("neutrino", "event", "e1").unwrap());
+        assert!(!s.is_created("neutrino", "task", "e1").unwrap());
+        s.forget_created("neutrino", "event", "e1").unwrap();
+        assert!(!s.is_created("neutrino", "event", "e1").unwrap());
     }
 
     #[test]
