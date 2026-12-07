@@ -1,0 +1,6 @@
+/target
+/data
+# Local config (secrets come from the environment, but keep local tweaks out of git)
+/jeeves.toml
+.env
+.DS_Store

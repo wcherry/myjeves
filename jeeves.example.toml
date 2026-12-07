@@ -1,0 +1,57 @@
+# Copy to jeeves.toml and adjust. Every key is optional; omitted keys use the
+# defaults shown here. Secrets are never stored in this file: the API key is
+# read from the environment variable named by llm.api_key_env.
+
+[llm]
+api_key_env = "ANTHROPIC_API_KEY"
+base_url = "https://api.anthropic.com"
+max_retries = 3
+timeout_secs = 600
+
+# Model roles. Effort: low | medium | high | xhigh | max.
+# fallbacks = true opts into server-side refusal fallbacks (Opus/Sonnet only).
+[llm.roles.triage]
+model = "claude-haiku-5-5"
+effort = "low"
+max_tokens = 4096
+fallbacks = false
+
+[llm.roles.assistant]
+model = "claude-sonnet-5-5"
+effort = "medium"
+max_tokens = 16000
+fallbacks = true
+
+[llm.roles.research]
+model = "claude-opus-5-5"
+effort = "high"
+max_tokens = 16000
+fallbacks = true
+
+[store]
+path = "data/jeeves.db"
+
+# What happens for each class of tool call: allow | confirm | deny.
+[policy]
+read = "allow"
+reversible_write = "allow"
+sensitive = "confirm"        # locks, garage doors, alarm panels
+destructive = "confirm"      # deleting things Jeeves did not create
+external_facing = "confirm"  # anything other people can see
+
+[tools]
+web_search = true
+web_fetch = true
+web_max_uses = 5
+
+# Approximate home location for "near me" searches.
+# [tools.location]
+# city = "Austin"
+# region = "Texas"
+# country = "US"
+# timezone = "America/Chicago"
+
+[agent]
+max_iterations = 20
+max_pause_resumes = 5
+# system_prompt_extra = "Prefer metric units."
