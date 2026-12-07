@@ -135,7 +135,30 @@ const MIGRATIONS: &[(&str, &str)] = &[
     );
     "#,
     ),
+    (
+        "0007_api_tokens",
+        r#"
+    CREATE TABLE api_tokens (
+        id           TEXT PRIMARY KEY NOT NULL,
+        name         TEXT NOT NULL,
+        token_hash   TEXT NOT NULL UNIQUE,
+        created_at   TEXT NOT NULL,
+        last_used_at TEXT,
+        revoked_at   TEXT
+    );
+    "#,
+    ),
 ];
+
+/// An API token as listed on the dashboard (the token itself is never stored).
+#[derive(Debug, Clone)]
+pub struct ApiTokenRow {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
 
 /// Columns read into a `JobRow`, in `job_from_row` order.
 const JOB_COLUMNS: &str = "id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at, schedule_id, retry_of";
@@ -633,6 +656,62 @@ impl Store {
             .is_some())
     }
 
+    /// Stores a new API token (by hash) and returns its id.
+    pub fn create_api_token(&self, name: &str, token_hash: &str) -> Result<String> {
+        let id = uuid::Uuid::now_v7().to_string();
+        self.conn().execute(
+            "INSERT INTO api_tokens (id, name, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, name, token_hash, now()],
+        )?;
+        Ok(id)
+    }
+
+    /// The id of an unrevoked token with this hash, noting the use.
+    pub fn use_api_token(&self, token_hash: &str) -> Result<Option<String>> {
+        let conn = self.conn();
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM api_tokens WHERE token_hash = ?1 AND revoked_at IS NULL",
+                [token_hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = &id {
+            conn.execute(
+                "UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1",
+                params![id, now()],
+            )?;
+        }
+        Ok(id)
+    }
+
+    /// All tokens, newest first.
+    pub fn api_tokens(&self) -> Result<Vec<ApiTokenRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, created_at, last_used_at, revoked_at FROM api_tokens
+             ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ApiTokenRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                created_at: r.get(2)?,
+                last_used_at: r.get(3)?,
+                revoked_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Revokes a token; `false` if there is no such unrevoked token.
+    pub fn revoke_api_token(&self, id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE api_tokens SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+            params![id, now()],
+        )? > 0)
+    }
+
     pub fn delete_web_session(&self, token_hash: &str) -> Result<()> {
         self.conn().execute(
             "DELETE FROM web_sessions WHERE token_hash = ?1",
@@ -848,6 +927,23 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+    }
+
+    #[test]
+    fn api_tokens_can_be_used_and_revoked() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.create_api_token("iPhone Shortcut", "hash1").unwrap();
+        assert_eq!(
+            store.use_api_token("hash1").unwrap().as_deref(),
+            Some(id.as_str())
+        );
+        assert_eq!(store.use_api_token("nope").unwrap(), None);
+        let listed = store.api_tokens().unwrap();
+        assert_eq!(listed[0].name, "iPhone Shortcut");
+        assert!(listed[0].last_used_at.is_some());
+        assert!(store.revoke_api_token(&id).unwrap());
+        assert!(!store.revoke_api_token(&id).unwrap(), "already revoked");
+        assert_eq!(store.use_api_token("hash1").unwrap(), None);
     }
 
     #[test]

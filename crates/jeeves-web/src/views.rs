@@ -2,7 +2,7 @@
 //! unescaped HTML is the output of [`markdown::render`], which sanitises.
 
 use jeeves_core::ScheduleView;
-use jeeves_core::store::{AuditRow, JobRow, UsageTotals};
+use jeeves_core::store::{ApiTokenRow, AuditRow, JobRow, UsageTotals};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::confirm::PendingView;
@@ -60,6 +60,7 @@ pub fn layout(title: &str, refresh: bool, logged_in: bool, body: Markup) -> Mark
                     @if logged_in {
                         a href="/" { "Jobs" }
                         a href="/audit" { "Audit" }
+                        a href="/tokens" { "API tokens" }
                         form method="post" action="/logout" { button.link type="submit" { "Log out" } }
                     }
                 }
@@ -365,6 +366,59 @@ pub fn audit(rows: &[AuditRow]) -> Markup {
             h1 { "Audit log" }
             p.muted { "Every tool call, including Anthropic's web search and fetch, with the policy decision." }
             @if rows.is_empty() { p.muted { "Nothing yet." } } @else { (audit_table(rows, true)) }
+        },
+    )
+}
+
+/// API tokens; `created` is (name, token) right after making one, the only
+/// time the token is shown.
+pub fn tokens(tokens: &[ApiTokenRow], created: Option<(&str, &str)>) -> Markup {
+    layout(
+        "API tokens",
+        false,
+        true,
+        html! {
+            h1 { "API tokens" }
+            @if let Some((name, token)) = created {
+                div.card.confirm {
+                    b { "Token “" (name) "” created. Copy it now; it won't be shown again." }
+                    pre { (token) }
+                    p.hint { "Send it as " code { "Authorization: Bearer <token>" } " to " code { "/api/ask" } "." }
+                }
+            }
+            p.muted {
+                "Tokens let scripts and Shortcuts use the API (" code { "/api/…" } ") without the dashboard password. "
+                "They can ask Jeeves things and answer confirmations, but can't open these pages. Revoke one if a device is lost."
+            }
+            form.card method="post" action="/tokens" {
+                label for="name" { "Name" }
+                div.row {
+                    input #name type="text" name="name" maxlength="60" placeholder="e.g. iPhone Shortcut" required
+                        style="font:inherit;padding:.45rem;border:1px solid var(--line);border-radius:8px;flex:1;background:var(--bg);color:var(--fg)";
+                    button type="submit" { "Create token" }
+                }
+            }
+            @if tokens.is_empty() { p.muted { "No tokens yet." } } @else {
+                table {
+                    tr { th { "Name" } th { "Created" } th { "Last used" } th { "" } }
+                    @for t in tokens {
+                        tr {
+                            td { (t.name) }
+                            td { (local_time(&t.created_at)) }
+                            td { (t.last_used_at.as_deref().map(local_time).unwrap_or_else(|| "never".into())) }
+                            td.actions {
+                                @if let Some(r) = &t.revoked_at {
+                                    span.muted { "revoked " (local_time(r)) }
+                                } @else {
+                                    form.inline method="post" action={ "/tokens/" (t.id) "/revoke" } {
+                                        button.secondary type="submit" { "Revoke" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         },
     )
 }

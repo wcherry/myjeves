@@ -214,6 +214,11 @@ One chat or voice request goes through the router and then the agent loop with t
 - Reminders need `calendar:write`, even for task reminders (Neutrino checks it on the route). Without it, tasks are still created and the result says the reminder failed.
 - The coach (daily check-ins that adjust the plan) waits for the mobile app. A scheduled task job can already review the list and rewrite future tasks.
 
+### API tokens and API confirmations (as built, after phase 5)
+
+- Dashboard → API tokens: named, random `jvs_…` tokens, stored as SHA-256 hashes, shown once, revocable, with last-used times. They authenticate `/api/…` only (no pages), so a phone Shortcut never holds the dashboard password.
+- `/api/ask` and `POST /api/confirmations/{id}` share one reply shape. The server watches the job until it finishes, asks for a confirmation (`needs_confirmation`, with a speakable summary built from the tool name and its simple arguments), or `web.api_wait_secs` passes (`running`). A voice client can thus ask, read the question out, and answer it in one flow.
+
 ## 10. Open questions
 
 1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.

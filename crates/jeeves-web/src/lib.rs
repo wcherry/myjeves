@@ -3,9 +3,15 @@
 //! - `GET /` asks and jobs, `GET /jobs/{id}` one job, `GET /audit` tool calls
 //! - `POST /api/ask` `{"prompt": "..."}` -> `{"job_id", "kind", "status", "text"}`
 //! - `GET /api/jobs/{id}` job as JSON
+//! - `GET /api/confirmations` pending confirmations
+//! - `POST /api/confirmations/{id}` `{"allow": true}` -> the job's next step
+//!
+//! `/api/ask` and answering a confirmation return the same shape: `status` is
+//! a job status, `running` (still going after `web.api_wait_secs`), or
+//! `needs_confirmation` with a `confirmation` {id, tool, class, summary}.
 //!
 //! Every page needs the dashboard password (session cookie); the API takes it
-//! as a bearer token. Pages carry a strict Content-Security-Policy and no
+//! or an API token (`GET /tokens`) as a bearer token. Pages carry a strict Content-Security-Policy and no
 //! scripts.
 
 pub mod auth;
@@ -67,6 +73,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/logout", post(logout))
         .route("/api/ask", post(api_ask))
         .route("/api/jobs/{id}", get(api_job))
+        .route("/api/confirmations", get(api_confirmations))
+        .route("/api/confirmations/{id}", post(api_confirm))
+        .route("/tokens", get(tokens_page).post(create_token))
+        .route("/tokens/{id}/revoke", post(revoke_token))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -382,37 +392,137 @@ async fn api_ask(State(state): State<Arc<AppState>>, Json(body): Json<ApiAsk>) -
                 .into_response();
         }
     };
-    let job_id = job.job_id.clone();
-    let reply = |kind: JobKind, status: &str, text: String| {
-        Json(json!({"job_id": job_id, "kind": kind.as_str(), "status": status, "text": text}))
-            .into_response()
-    };
     match job.kind {
-        JobKind::Research => reply(
-            JobKind::Research,
-            "running",
-            format!(
-                "Started “{}”. The result will be on the dashboard.",
-                job.title
-            ),
-        ),
-        JobKind::Interactive => {
-            let wait = Duration::from_secs(state.config.web.api_wait_secs);
-            match tokio::time::timeout(wait, job.wait()).await {
-                Ok(Ok(out)) => reply(JobKind::Interactive, out.status.as_str(), out.text),
-                Ok(Err(e)) => reply(
-                    JobKind::Interactive,
-                    "failed",
-                    format!("Sorry, that failed: {}", e.root_cause()),
-                ),
-                Err(_) => reply(
-                    JobKind::Interactive,
-                    "running",
-                    "Still working on it. It may be waiting for a confirmation on the dashboard."
-                        .into(),
-                ),
-            }
+        JobKind::Research => Json(json!({
+            "job_id": job.job_id,
+            "kind": JobKind::Research.as_str(),
+            "status": "running",
+            "text": format!("Started “{}”. The result will be on the dashboard.", job.title),
+        }))
+        .into_response(),
+        JobKind::Interactive => Json(next_step(&state, &job.job_id).await).into_response(),
+    }
+}
+
+/// How often `next_step` looks at the job.
+const STEP_POLL: Duration = Duration::from_millis(200);
+
+/// Waits (up to `web.api_wait_secs`) until the job finishes or asks for a
+/// confirmation, and says which, in words a voice assistant can read out.
+async fn next_step(state: &AppState, job_id: &str) -> serde_json::Value {
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_secs(state.config.web.api_wait_secs);
+    loop {
+        if let Some(p) = state.confirmations.for_job(job_id).into_iter().next() {
+            return json!({
+                "job_id": job_id,
+                "kind": JobKind::Interactive.as_str(),
+                "status": "needs_confirmation",
+                "text": format!("I need your OK to {}. Allow it?", p.summary),
+                "confirmation": {"id": p.id, "tool": p.tool, "class": p.class, "summary": p.summary},
+            });
         }
+        match state.store.job(job_id) {
+            Ok(Some(job)) if job.status != "running" => {
+                let text = match (job.result, job.error) {
+                    (Some(r), _) if !r.trim().is_empty() => r,
+                    (_, Some(e)) => format!("Sorry, that failed: {e}"),
+                    _ => format!("The job ended: {}.", job.status),
+                };
+                return json!({"job_id": job_id, "kind": job.kind, "status": job.status, "text": text});
+            }
+            Ok(_) => {}
+            Err(e) => tracing::error!(error = %format!("{e:#}"), "job lookup failed"),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return json!({
+                "job_id": job_id,
+                "kind": JobKind::Interactive.as_str(),
+                "status": "running",
+                "text": "Still working on it. The answer will be on the dashboard.",
+            });
+        }
+        tokio::time::sleep(STEP_POLL).await;
+    }
+}
+
+async fn api_confirmations(State(state): State<Arc<AppState>>) -> Response {
+    let pending: Vec<_> = state
+        .confirmations
+        .list()
+        .into_iter()
+        .map(|p| {
+            json!({"id": p.id, "job_id": p.job_id, "tool": p.tool, "class": p.class,
+                   "summary": p.summary, "input": p.input, "asked_at": p.asked_at.to_rfc3339()})
+        })
+        .collect();
+    Json(json!({"confirmations": pending})).into_response()
+}
+
+#[derive(Deserialize)]
+struct ApiConfirm {
+    allow: bool,
+}
+
+/// Answers a confirmation, then waits for the job's next step.
+async fn api_confirm(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+    Json(body): Json<ApiConfirm>,
+) -> Response {
+    match state.confirmations.answer(id, body.allow) {
+        Some(job_id) => Json(next_step(&state, &job_id).await).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "no such confirmation",
+                "text": "That confirmation was already answered or has expired.",
+            })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- API tokens ----
+
+async fn tokens_page(State(state): State<Arc<AppState>>) -> Response {
+    match state.store.api_tokens() {
+        Ok(tokens) => views::tokens(&tokens, None).into_response(),
+        Err(e) => internal_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TokenForm {
+    name: String,
+}
+
+async fn create_token(State(state): State<Arc<AppState>>, Form(form): Form<TokenForm>) -> Response {
+    let name = form.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return views::message(
+            "Name needed",
+            "Give the token a name of up to 60 characters.",
+        )
+        .into_response();
+    }
+    let created = auth::new_api_token().and_then(|(token, hash)| {
+        state.store.create_api_token(name, &hash)?;
+        Ok(token)
+    });
+    match created.and_then(|token| Ok((token, state.store.api_tokens()?))) {
+        Ok((token, tokens)) => {
+            tracing::info!(name, "api token created");
+            views::tokens(&tokens, Some((name, &token))).into_response()
+        }
+        Err(e) => internal_error(e),
+    }
+}
+
+async fn revoke_token(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match state.store.revoke_api_token(&id) {
+        Ok(_) => Redirect::to("/tokens").into_response(),
+        Err(e) => internal_error(e),
     }
 }
 

@@ -57,13 +57,31 @@ Runs missed while Jeeves was down run once on restart (or are skipped if the sch
 
 ### API
 
+Make a token on the dashboard (**API tokens**): it works only for `/api/…`, can be revoked, and keeps the dashboard password off your devices. The password also works as a bearer token.
+
 ```sh
-curl -s http://<server>:8080/api/ask -H "Authorization: Bearer $JEEVES_WEB_PASSWORD" \
+curl -s http://<server>:8080/api/ask -H "Authorization: Bearer $TOKEN" \
      -H 'Content-Type: application/json' -d '{"prompt": "What time is it?"}'
 # {"job_id": "...", "kind": "interactive", "status": "completed", "text": "It's 9:52 AM ..."}
 ```
 
 Quick questions wait for the answer (up to `web.api_wait_secs`); research returns at once with `"status": "running"`, and `GET /api/jobs/<id>` has the result later. Optional `"conversation": "siri"` keeps a separate history.
+
+If Jeeves needs your OK, the answer is `"status": "needs_confirmation"` with `"text": "I need your OK to … Allow it?"` and a `confirmation` object. Answer with `POST /api/confirmations/<id>` `{"allow": true}` (or `false`); that returns the job's next step in the same shape. `GET /api/confirmations` lists what's waiting. Unanswered confirmations are declined after `chat.confirm_timeout_secs`.
+
+### Siri (Apple Shortcuts)
+
+Create a Shortcut named "Ask Jeeves":
+
+1. **Dictate Text**.
+2. **Get Contents of URL**: `http://<server>:8080/api/ask`, method POST, header `Authorization` = `Bearer <token>`, JSON body with `prompt` = Dictated Text.
+3. **Get Dictionary Value** `status`; **If** it is `needs_confirmation`:
+   - **Speak Text** with the `text` value, then **Choose from Menu** with "Yes" and "No".
+   - Under Yes: **Get Contents of URL** `http://<server>:8080/api/confirmations/<confirmation.id>`, POST, the same header, JSON body `allow` = true (Boolean). Under No: the same with false.
+   - Use that result's `text` from here on.
+4. **Speak Text** with the `text` value.
+
+"Hey Siri, Ask Jeeves" then runs it. Away from home, use the server's Tailscale address.
 
 ## Usage (CLI, development)
 

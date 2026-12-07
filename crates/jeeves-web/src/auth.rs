@@ -1,5 +1,6 @@
 //! One shared password. Browsers log in once and get a session cookie (only
-//! a hash of it is stored); API clients send the password as a bearer token.
+//! a hash of it is stored); API clients send the password, or better an API
+//! token made on the dashboard (revocable, API only), as a bearer token.
 
 use std::sync::Arc;
 
@@ -54,6 +55,30 @@ pub fn new_session_token() -> Result<(String, String)> {
     let token = hex(&bytes);
     let hash = token_hash(&token);
     Ok((token, hash))
+}
+
+/// Prefix of API tokens, so they are recognisable (and never a password).
+pub const API_TOKEN_PREFIX: &str = "jvs_";
+
+/// A new API token for scripts and Shortcuts, and the hash stored for it.
+pub fn new_api_token() -> Result<(String, String)> {
+    let (raw, _) = new_session_token()?;
+    let token = format!("{API_TOKEN_PREFIX}{raw}");
+    let hash = token_hash(&token);
+    Ok((token, hash))
+}
+
+/// Whether a bearer value is a live API token (records its use).
+fn api_token_valid(state: &AppState, bearer: &str) -> bool {
+    bearer.starts_with(API_TOKEN_PREFIX)
+        && state
+            .store
+            .use_api_token(&token_hash(bearer))
+            .unwrap_or_else(|e| {
+                tracing::error!(error = %e, "api token lookup failed");
+                None
+            })
+            .is_some()
 }
 
 pub fn token_hash(token: &str) -> String {
@@ -119,7 +144,7 @@ fn session_valid(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 /// Lets a request through if it has a valid session (browsers) or the
-/// password as a bearer token (API). Otherwise browsers are sent to the
+/// password or an API token as a bearer token (API only). Otherwise browsers are sent to the
 /// login page and API calls get 401.
 pub async fn require_auth(
     State(state): State<Arc<AppState>>,
@@ -129,7 +154,10 @@ pub async fn require_auth(
     let headers = request.headers();
     let is_api = request.uri().path().starts_with("/api/");
 
-    if is_api && bearer(headers).is_some_and(|p| state.password.matches(p)) {
+    // The API takes the password or an API token as a bearer token.
+    if is_api
+        && bearer(headers).is_some_and(|b| state.password.matches(b) || api_token_valid(&state, b))
+    {
         return next.run(request).await;
     }
     if session_valid(&state, headers) {

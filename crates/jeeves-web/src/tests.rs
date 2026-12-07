@@ -540,3 +540,122 @@ async fn schedules_are_listed_and_managed() {
         .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+fn bearer_req(mut req: HttpRequest<Body>, token: &str) -> HttpRequest<Body> {
+    req.headers_mut().insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    req
+}
+
+async fn json_body(resp: Response) -> Value {
+    serde_json::from_str(&text(resp).await).unwrap()
+}
+
+#[tokio::test]
+async fn api_tokens_work_for_the_api_only_and_can_be_revoked() {
+    let app = app(vec![route("interactive"), answer("Hello.")]);
+    let cookie = app.login().await;
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/tokens",
+            Some(&cookie),
+            "name=iPhone+Shortcut",
+        ))
+        .await,
+    )
+    .await;
+    let token = page
+        .split("<pre>")
+        .nth(1)
+        .and_then(|s| s.split("</pre>").next())
+        .unwrap()
+        .to_string();
+    assert!(token.starts_with("jvs_") && token.len() == 68, "{token}");
+    assert!(page.contains("iPhone Shortcut"));
+    let listing = text(app.send(get_req("/tokens", Some(&cookie))).await).await;
+    assert!(!listing.contains(&token), "shown only once");
+
+    let resp = app
+        .send(api("/api/ask", Some(&token), json!({"prompt": "hi"})))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["text"], "Hello.");
+    let resp = app.send(bearer_req(get_req("/", None), &token)).await;
+    assert_eq!(location(&resp), "/login", "tokens don't open pages");
+    assert!(
+        app.state.store.api_tokens().unwrap()[0]
+            .last_used_at
+            .is_some()
+    );
+
+    let id = app.state.store.api_tokens().unwrap()[0].id.clone();
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/tokens/{id}/revoke"),
+            Some(&cookie),
+            "",
+        ))
+        .await;
+    assert_eq!(location(&resp), "/tokens");
+    let resp = app
+        .send(api("/api/ask", Some(&token), json!({"prompt": "hi"})))
+        .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = app
+        .send(api("/api/ask", Some("jvs_forged"), json!({"prompt": "hi"})))
+        .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn confirmations_can_be_answered_through_the_api() {
+    for allow in [true, false] {
+        let reply = if allow {
+            "Front door unlocked."
+        } else {
+            "OK, I left it locked."
+        };
+        let app = app(vec![route("interactive"), unlock_call(), answer(reply)]);
+        let resp = app
+            .send(api(
+                "/api/ask",
+                Some(PASSWORD),
+                json!({"prompt": "Unlock the front door"}),
+            ))
+            .await;
+        let body = json_body(resp).await;
+        assert_eq!(body["status"], "needs_confirmation");
+        assert_eq!(body["confirmation"]["summary"], "unlock (door: front)");
+        assert_eq!(
+            body["text"],
+            "I need your OK to unlock (door: front). Allow it?"
+        );
+        let id = body["confirmation"]["id"].as_u64().unwrap();
+
+        let listed = json_body(
+            app.send(bearer_req(get_req("/api/confirmations", None), PASSWORD))
+                .await,
+        )
+        .await;
+        assert_eq!(listed["confirmations"][0]["id"], id);
+
+        let uri = format!("/api/confirmations/{id}");
+        let body = json_body(
+            app.send(api(&uri, Some(PASSWORD), json!({"allow": allow})))
+                .await,
+        )
+        .await;
+        assert_eq!(body["status"], "completed");
+        assert_eq!(body["text"], reply);
+        assert_eq!(app.unlock.0.load(Ordering::SeqCst), usize::from(allow));
+
+        let resp = app
+            .send(api(&uri, Some(PASSWORD), json!({"allow": true})))
+            .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "answered once");
+    }
+}

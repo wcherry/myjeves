@@ -18,6 +18,8 @@ pub struct PendingView {
     pub tool: String,
     pub class: String,
     pub input: String,
+    /// One sentence a voice assistant can read out.
+    pub summary: String,
     pub asked_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -51,6 +53,7 @@ impl WebConfirmations {
                     tool: request.tool.clone(),
                     class: request.class.as_str().replace('_', " "),
                     input,
+                    summary: describe(&request.tool, &request.input),
                     asked_at: chrono::Utc::now(),
                 },
                 answer: tx,
@@ -84,6 +87,48 @@ impl WebConfirmations {
 
     fn remove(&self, id: u64) {
         self.lock().remove(&id);
+    }
+}
+
+/// "calendar delete event (id: e-1)": the tool and its simple arguments.
+pub fn describe(tool: &str, input: &serde_json::Value) -> String {
+    use serde_json::Value;
+    let clip = |s: &str| {
+        if s.chars().count() > 60 {
+            format!("{}…", s.chars().take(60).collect::<String>())
+        } else {
+            s.to_string()
+        }
+    };
+    let details: Vec<String> = input
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| {
+                    let v = match v {
+                        Value::String(s) => clip(s),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_string) => clip(
+                            &a.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ),
+                        Value::Array(a) => format!("{} items", a.len()),
+                        _ => return None,
+                    };
+                    Some(format!("{}: {v}", k.replace('_', " ")))
+                })
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_default();
+    let name = tool.replace('_', " ");
+    if details.is_empty() {
+        name
+    } else {
+        format!("{name} ({})", details.join("; "))
     }
 }
 
@@ -149,6 +194,7 @@ mod tests {
             let pending = wait_for_pending(&confirmations).await;
             assert_eq!(pending.class, "sensitive");
             assert!(pending.input.contains("lock.front_door"));
+            assert_eq!(pending.summary, "unlock (entity: lock.front_door)");
             assert_eq!(confirmations.for_job("job-1").len(), 1);
             assert!(confirmations.for_job("job-2").is_empty());
 
