@@ -27,8 +27,9 @@ cp jeeves.example.toml jeeves.toml      # optional; defaults work without it
 
 cargo run -- ask "What should I pack for 10 days in Malta in April?"
 cargo run -- ask --role research "Compare the three best ferry options from Malta to Gozo"
-cargo run -- history                    # recent jobs with token usage
-cargo run -- audit                      # every tool call and the policy decision on it
+cargo run -- history                    # recent jobs with tokens and estimated cost
+cargo run -- usage [--days 7]           # totals for this month (or the last N days)
+cargo run -- audit                      # every tool call (ours and Anthropic's web tools) and its policy decision
 cargo run -- config                     # effective configuration
 ```
 

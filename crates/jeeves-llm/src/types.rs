@@ -183,16 +183,36 @@ impl MessagesResponse {
     }
 }
 
+/// Treats an explicit JSON `null` like a missing field.
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub input_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub output_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub cache_creation_input_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub cache_read_input_tokens: u64,
+    /// Requests made by server-side tools (billed per request for web search).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub server_tool_use: ServerToolUsage,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerToolUsage {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub web_search_requests: u64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub web_fetch_requests: u64,
 }
 
 impl Usage {
@@ -201,12 +221,98 @@ impl Usage {
         self.output_tokens += other.output_tokens;
         self.cache_creation_input_tokens += other.cache_creation_input_tokens;
         self.cache_read_input_tokens += other.cache_read_input_tokens;
+        self.server_tool_use.web_search_requests += other.server_tool_use.web_search_requests;
+        self.server_tool_use.web_fetch_requests += other.server_tool_use.web_fetch_requests;
     }
+
+    /// Every input token the prompt consumed, cached or not.
+    pub fn prompt_tokens(&self) -> u64 {
+        self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens
+    }
+}
+
+/// A call made by a server-side tool (web search, web fetch, or the code
+/// execution behind their dynamic filtering), paired with its result block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    /// The matching `*_tool_result` block, if it is in the same content.
+    pub result: Option<Value>,
+}
+
+/// Server tool calls in a response, in order, each with its result block.
+pub fn server_tool_calls(content: &[Value]) -> Vec<ServerToolCall> {
+    content
+        .iter()
+        .filter(|b| block_type(b) == Some("server_tool_use"))
+        .filter_map(|b| {
+            let id = b.get("id")?.as_str()?.to_string();
+            let result = content
+                .iter()
+                .find(|r| {
+                    block_type(r).is_some_and(|t| t.ends_with("_tool_result"))
+                        && r.get("tool_use_id").and_then(Value::as_str) == Some(id.as_str())
+                })
+                .cloned();
+            Some(ServerToolCall {
+                name: b.get("name")?.as_str()?.to_string(),
+                input: b.get("input").cloned().unwrap_or_else(|| json!({})),
+                id,
+                result,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_reads_server_tool_counts_and_nulls() {
+        let u: Usage = serde_json::from_value(json!({
+            "input_tokens": 6, "output_tokens": 826,
+            "cache_creation_input_tokens": null, "cache_read_input_tokens": 6461,
+            "server_tool_use": {"web_search_requests": 1}
+        }))
+        .unwrap();
+        assert_eq!(u.cache_creation_input_tokens, 0);
+        assert_eq!(u.server_tool_use.web_search_requests, 1);
+        assert_eq!(u.server_tool_use.web_fetch_requests, 0);
+        assert_eq!(u.prompt_tokens(), 6467);
+
+        let mut total = Usage::default();
+        total.add(&u);
+        total.add(&u);
+        assert_eq!(total.server_tool_use.web_search_requests, 2);
+        let none: Usage = serde_json::from_value(json!({"server_tool_use": null})).unwrap();
+        assert_eq!(none, Usage::default());
+    }
+
+    #[test]
+    fn server_tool_calls_pair_with_results() {
+        let content = vec![
+            json!({"type": "text", "text": "Let me look."}),
+            json!({"type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {"query": "gladwell"}}),
+            json!({"type": "server_tool_use", "id": "srv_2", "name": "web_fetch", "input": {"url": "https://x.test"}}),
+            json!({"type": "web_search_tool_result", "tool_use_id": "srv_1", "content": []}),
+            json!({"type": "tool_use", "id": "toolu_1", "name": "current_time", "input": {}}),
+        ];
+        let calls = server_tool_calls(&content);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "web_search");
+        assert_eq!(calls[0].input, json!({"query": "gladwell"}));
+        assert_eq!(
+            calls[0].result.as_ref().unwrap()["type"],
+            "web_search_tool_result"
+        );
+        assert_eq!(calls[1].name, "web_fetch");
+        assert!(calls[1].result.is_none());
+        // Client tool calls are not server tool calls.
+        assert_eq!(tool_uses(&content).len(), 1);
+    }
 
     #[test]
     fn response_keeps_unknown_blocks_and_stop_reasons() {
@@ -294,6 +400,7 @@ mod tests {
             output_tokens: 2,
             cache_creation_input_tokens: 3,
             cache_read_input_tokens: 4,
+            ..Default::default()
         };
         total.add(&one);
         total.add(&one);

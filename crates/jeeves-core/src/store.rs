@@ -11,9 +11,10 @@ use jeeves_llm::{Message, MessagesResponse};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Append-only migrations, applied in order and recorded by name.
-const MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_initial",
-    r#"
+const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_initial",
+        r#"
     CREATE TABLE jobs (
         id          TEXT PRIMARY KEY NOT NULL,
         kind        TEXT NOT NULL,
@@ -66,7 +67,18 @@ const MIGRATIONS: &[(&str, &str)] = &[(
     );
     CREATE INDEX idx_audit_job ON audit_log (job_id);
     "#,
-)];
+    ),
+    (
+        "0002_llm_call_cost",
+        r#"
+    ALTER TABLE llm_calls ADD COLUMN web_search_requests INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE llm_calls ADD COLUMN web_fetch_requests INTEGER NOT NULL DEFAULT 0;
+    -- Estimated US dollars at list price when the call was made; NULL when
+    -- the model had no price entry.
+    ALTER TABLE llm_calls ADD COLUMN cost_usd REAL;
+    "#,
+    ),
+];
 
 /// Longest tool output kept in the audit log.
 const AUDIT_OUTPUT_LIMIT: usize = 4000;
@@ -128,13 +140,29 @@ pub struct AuditRow {
     pub entry: AuditEntry,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UsageTotals {
     pub calls: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_creation_input_tokens: u64,
     pub cache_read_input_tokens: u64,
+    pub web_search_requests: u64,
+    pub web_fetch_requests: u64,
+    /// Sum of estimated cost over the calls that had one.
+    pub cost_usd: f64,
+    /// Calls with no cost estimate (model missing from the price table).
+    pub unpriced_calls: u64,
+}
+
+impl UsageTotals {
+    /// All tokens processed: uncached, cache reads and writes, and output.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            + self.cache_creation_input_tokens
+            + self.cache_read_input_tokens
+            + self.output_tokens
+    }
 }
 
 pub struct Store {
@@ -275,12 +303,18 @@ impl Store {
         Ok(out)
     }
 
-    pub fn record_llm_call(&self, job_id: Option<&str>, resp: &MessagesResponse) -> Result<()> {
+    pub fn record_llm_call(
+        &self,
+        job_id: Option<&str>,
+        resp: &MessagesResponse,
+        cost_usd: Option<f64>,
+    ) -> Result<()> {
         let u = &resp.usage;
         self.conn().execute(
             "INSERT INTO llm_calls (ts, job_id, message_id, model, stop_reason, input_tokens, output_tokens,
-                                    cache_creation_input_tokens, cache_read_input_tokens)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                    cache_creation_input_tokens, cache_read_input_tokens,
+                                    web_search_requests, web_fetch_requests, cost_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 now(),
                 job_id,
@@ -291,6 +325,9 @@ impl Store {
                 u.output_tokens as i64,
                 u.cache_creation_input_tokens as i64,
                 u.cache_read_input_tokens as i64,
+                u.server_tool_use.web_search_requests as i64,
+                u.server_tool_use.web_fetch_requests as i64,
+                cost_usd,
             ],
         )?;
         Ok(())
@@ -300,7 +337,9 @@ impl Store {
     pub fn usage_totals(&self, job_id: Option<&str>, since: Option<&str>) -> Result<UsageTotals> {
         Ok(self.conn().query_row(
             "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                    COALESCE(SUM(cache_creation_input_tokens), 0), COALESCE(SUM(cache_read_input_tokens), 0)
+                    COALESCE(SUM(cache_creation_input_tokens), 0), COALESCE(SUM(cache_read_input_tokens), 0),
+                    COALESCE(SUM(web_search_requests), 0), COALESCE(SUM(web_fetch_requests), 0),
+                    COALESCE(SUM(cost_usd), 0.0), COUNT(*) - COUNT(cost_usd)
              FROM llm_calls
              WHERE (?1 IS NULL OR job_id = ?1) AND (?2 IS NULL OR ts >= ?2)",
             params![job_id, since],
@@ -311,6 +350,10 @@ impl Store {
                     output_tokens: r.get::<_, i64>(2)? as u64,
                     cache_creation_input_tokens: r.get::<_, i64>(3)? as u64,
                     cache_read_input_tokens: r.get::<_, i64>(4)? as u64,
+                    web_search_requests: r.get::<_, i64>(5)? as u64,
+                    web_fetch_requests: r.get::<_, i64>(6)? as u64,
+                    cost_usd: r.get(7)?,
+                    unpriced_calls: r.get::<_, i64>(8)? as u64,
                 })
             },
         )?)
@@ -451,17 +494,30 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let resp: MessagesResponse = serde_json::from_value(json!({
             "id": "msg_1", "model": "claude-haiku-5-5", "content": [], "stop_reason": "end_turn",
-            "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 50}
+            "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 50,
+                      "server_tool_use": {"web_search_requests": 2}}
         }))
         .unwrap();
-        s.record_llm_call(Some("j1"), &resp).unwrap();
-        s.record_llm_call(Some("j2"), &resp).unwrap();
+        s.record_llm_call(Some("j1"), &resp, Some(0.25)).unwrap();
+        s.record_llm_call(Some("j2"), &resp, Some(0.5)).unwrap();
+        s.record_llm_call(Some("j2"), &resp, None).unwrap();
         let t = s.usage_totals(Some("j1"), None).unwrap();
         assert_eq!(
-            (t.calls, t.input_tokens, t.cache_read_input_tokens),
-            (1, 100, 50)
+            (
+                t.calls,
+                t.input_tokens,
+                t.cache_read_input_tokens,
+                t.web_search_requests
+            ),
+            (1, 100, 50, 2)
         );
-        assert_eq!(s.usage_totals(None, None).unwrap().output_tokens, 40);
+        assert_eq!(
+            (t.cost_usd, t.unpriced_calls, t.total_tokens()),
+            (0.25, 0, 170)
+        );
+        let all = s.usage_totals(None, None).unwrap();
+        assert_eq!(all.output_tokens, 60);
+        assert_eq!((all.cost_usd, all.unpriced_calls), (0.75, 1));
 
         let long = "é".repeat(AUDIT_OUTPUT_LIMIT);
         s.audit(&AuditEntry {

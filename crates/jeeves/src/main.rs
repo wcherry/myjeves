@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use chrono::Datelike;
 use clap::{Parser, Subcommand};
+use jeeves_core::store::UsageTotals;
 use jeeves_core::{
     Agent, Config, ConfirmRequest, Confirmer, DenyAll, JobStatus, RunRequest, Store, ToolRegistry,
 };
@@ -37,6 +39,12 @@ enum Command {
     History {
         #[arg(long, default_value_t = 10)]
         limit: usize,
+    },
+    /// Token use and estimated cost over a period
+    Usage {
+        /// How many days back to count (default: the current calendar month)
+        #[arg(long)]
+        days: Option<u32>,
     },
     /// Show the audit log of tool calls
     Audit {
@@ -102,6 +110,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Ask { role, prompt } => ask(config, role, prompt.join(" ")).await,
         Command::History { limit } => history(&config, limit),
+        Command::Usage { days } => usage(&config, days),
         Command::Audit { job, limit } => audit(&config, job.as_deref(), limit),
         Command::Config => {
             print!("{}", toml::to_string_pretty(&config)?);
@@ -159,8 +168,12 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
     println!("{}", out.text.trim());
 
     let u = &out.usage;
+    let searches = match u.server_tool_use.web_search_requests {
+        0 => String::new(),
+        n => format!(" · {n} web search(es)"),
+    };
     eprintln!(
-        "\n— {} · job {} · {} · {} call(s) · tokens in {} (cache read {}, write {}) / out {}",
+        "\n— {} · job {} · {} · {} call(s) · tokens in {} (cache read {}, write {}) / out {}{} · {}",
         out.status.as_str(),
         out.job_id,
         out.model,
@@ -169,6 +182,9 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
         u.cache_read_input_tokens,
         u.cache_creation_input_tokens,
         u.output_tokens,
+        searches,
+        out.cost_usd
+            .map_or("cost unknown".into(), |c| format!("~{}", dollars(c))),
     );
     if out.status == JobStatus::Refused {
         std::process::exit(2);
@@ -185,18 +201,75 @@ fn one_line(s: &str, max: usize) -> String {
     }
 }
 
+/// Dollar amounts small enough that cents would round them to nothing.
+fn dollars(amount: f64) -> String {
+    if amount < 1.0 {
+        format!("${amount:.4}")
+    } else {
+        format!("${amount:.2}")
+    }
+}
+
+/// Estimated cost, flagged when some calls could not be priced.
+fn cost_label(t: &UsageTotals) -> String {
+    match (t.calls, t.unpriced_calls) {
+        (0, _) => "-".into(),
+        (n, u) if u == n => "unknown".into(),
+        (_, 0) => dollars(t.cost_usd),
+        (_, _) => format!("{}+", dollars(t.cost_usd)),
+    }
+}
+
 fn history(config: &Config, limit: usize) -> Result<()> {
     let store = open_store(config)?;
     for job in store.recent_jobs(limit)? {
         let usage = store.usage_totals(Some(&job.id), None)?;
         println!(
-            "{}  {:<9}  {:<9}  {:>6} tok  {}  {}",
+            "{}  {:<9}  {:<9}  {:>7} tok  {:>8}  {}  {}",
             job.created_at.get(..19).unwrap_or(&job.created_at),
             job.status,
             job.role,
-            usage.input_tokens + usage.output_tokens,
+            usage.total_tokens(),
+            cost_label(&usage),
             job.id,
             one_line(&job.prompt, 60),
+        );
+    }
+    Ok(())
+}
+
+fn usage(config: &Config, days: Option<u32>) -> Result<()> {
+    let now = chrono::Utc::now();
+    let (since, label) = match days {
+        Some(d) => (
+            now - chrono::Duration::days(i64::from(d)),
+            format!("last {d} day(s)"),
+        ),
+        None => {
+            let start = now
+                .date_naive()
+                .with_day(1)
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                .context("computing start of month")?
+                .and_utc();
+            (start, format!("since {}", start.format("%Y-%m-%d")))
+        }
+    };
+    let store = open_store(config)?;
+    let t = store.usage_totals(None, Some(&since.to_rfc3339()))?;
+    println!("Usage {label} (UTC)");
+    println!("  model calls      {}", t.calls);
+    println!("  input            {}", t.input_tokens);
+    println!("  cache writes     {}", t.cache_creation_input_tokens);
+    println!("  cache reads      {}", t.cache_read_input_tokens);
+    println!("  output           {}", t.output_tokens);
+    println!("  web searches     {}", t.web_search_requests);
+    println!("  web fetches      {}", t.web_fetch_requests);
+    println!("  estimated cost   {} (list price)", cost_label(&t));
+    if t.unpriced_calls > 0 {
+        println!(
+            "  {} call(s) have no estimate (made before cost tracking, or model not in [pricing.models])",
+            t.unpriced_calls
         );
     }
     Ok(())
@@ -207,7 +280,7 @@ fn audit(config: &Config, job: Option<&str>, limit: usize) -> Result<()> {
     for row in store.audit_entries(job, limit)? {
         let e = &row.entry;
         println!(
-            "{}  {:<10}  {:<16}  {:<16}  {}{}\n    in:  {}\n    out: {}",
+            "{}  {:<10}  {:<6}  {:<16}  {}{}\n    in:  {}\n    out: {}",
             row.ts.get(..19).unwrap_or(&row.ts),
             e.decision.as_deref().unwrap_or("-"),
             e.class.as_deref().unwrap_or("-"),

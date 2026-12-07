@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::policy::PolicyConfig;
+use crate::pricing::PricingConfig;
 
 /// Config file looked for in the working directory when none is given.
 pub const DEFAULT_CONFIG_FILE: &str = "jeeves.toml";
@@ -18,6 +19,7 @@ pub struct Config {
     pub policy: PolicyConfig,
     pub tools: ToolsConfig,
     pub agent: AgentConfig,
+    pub pricing: PricingConfig,
 }
 
 impl Config {
@@ -51,6 +53,7 @@ impl Config {
         for (name, role) in default_roles() {
             self.llm.roles.entry(name).or_insert(role);
         }
+        self.pricing.fill_defaults();
     }
 }
 

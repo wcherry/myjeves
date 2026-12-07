@@ -473,3 +473,112 @@ async fn unknown_role_is_rejected_before_any_call() {
     assert!(h.llm.requests().is_empty());
     assert!(h.store.recent_jobs(5).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn server_tool_calls_are_audited() {
+    let content = json!([
+        {"type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {"query": "gladwell new book"}},
+        {"type": "web_search_tool_result", "tool_use_id": "srv_1", "content": [
+            {"type": "web_search_result", "title": "Hachette", "url": "https://hachette.test/a", "encrypted_content": "zzz"},
+            {"type": "web_search_result", "title": "", "url": "https://b.test/"}
+        ]},
+        {"type": "server_tool_use", "id": "srv_2", "name": "web_fetch", "input": {"url": "https://down.test"}},
+        {"type": "web_fetch_tool_result", "tool_use_id": "srv_2",
+         "content": {"type": "web_fetch_tool_result_error", "error_code": "url_not_accessible"}},
+        {"type": "server_tool_use", "id": "srv_3", "name": "web_fetch", "input": {"url": "https://ok.test"}},
+        {"type": "web_fetch_tool_result", "tool_use_id": "srv_3",
+         "content": {"type": "web_fetch_result", "url": "https://ok.test",
+                     "content": {"type": "document", "title": "OK page", "source": {"data": "long text"}}}},
+        {"type": "text", "text": "Done"}
+    ]);
+    let h = harness(
+        vec![response("end_turn", content)],
+        vec![],
+        Arc::new(DenyAll),
+    );
+    let out = h.agent.run(ask("search")).await.unwrap();
+
+    let mut entries = h.store.audit_entries(Some(&out.job_id), 10).unwrap();
+    entries.reverse();
+    let summary: Vec<_> = entries
+        .iter()
+        .map(|r| {
+            let e = &r.entry;
+            (
+                e.event.as_str(),
+                e.tool.as_deref().unwrap(),
+                e.decision.as_deref().unwrap(),
+                e.output.as_deref().unwrap(),
+                e.is_error,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                "server_tool_call",
+                "web_search",
+                "server",
+                "Hachette <https://hachette.test/a>\n<https://b.test/>",
+                false
+            ),
+            (
+                "server_tool_call",
+                "web_fetch",
+                "server",
+                "error: url_not_accessible",
+                true
+            ),
+            (
+                "server_tool_call",
+                "web_fetch",
+                "server",
+                "OK page <https://ok.test>",
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        entries[0].entry.input.as_deref(),
+        Some(r#"{"query":"gladwell new book"}"#)
+    );
+}
+
+#[tokio::test]
+async fn cost_is_estimated_per_call_and_summed() {
+    let mut searched = response(
+        "tool_use",
+        json!([{"type": "tool_use", "id": "t1", "name": "clock", "input": {}}]),
+    );
+    searched["usage"] = json!({"input_tokens": 1000, "output_tokens": 100,
+                               "server_tool_use": {"web_search_requests": 1}});
+    let h = harness(
+        vec![
+            searched,
+            response("end_turn", json!([{"type": "text", "text": "ok"}])),
+        ],
+        vec![CountingTool::new("clock", ToolClass::Read)],
+        Arc::new(DenyAll),
+    );
+    let out = h.agent.run(ask("x")).await.unwrap();
+    // Sonnet 5.5: $2 / $10 per MTok, plus $10 per 1,000 searches.
+    let expected = (1000.0 * 2.0 + 100.0 * 10.0 + 10.0 * 2.0 + 5.0 * 10.0) / 1e6 + 0.01;
+    let cost = out.cost_usd.unwrap();
+    assert!((cost - expected).abs() < 1e-9, "{cost} != {expected}");
+
+    let totals = h.store.usage_totals(Some(&out.job_id), None).unwrap();
+    assert!((totals.cost_usd - expected).abs() < 1e-9);
+    assert_eq!((totals.web_search_requests, totals.unpriced_calls), (1, 0));
+}
+
+#[tokio::test]
+async fn unpriced_model_has_no_cost() {
+    let mut resp = response("end_turn", json!([{"type": "text", "text": "ok"}]));
+    resp["model"] = json!("claude-future-9");
+    let h = harness(vec![resp], vec![], Arc::new(DenyAll));
+    let out = h.agent.run(ask("x")).await.unwrap();
+    assert_eq!(out.cost_usd, None);
+    let totals = h.store.usage_totals(Some(&out.job_id), None).unwrap();
+    assert_eq!(totals.unpriced_calls, 1);
+}

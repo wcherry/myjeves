@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use jeeves_llm::{
-    LlmBackend, Message, MessagesRequest, StopReason, ToolUse, Usage, text_of, tool_result_block,
-    tool_uses,
+    LlmBackend, Message, MessagesRequest, ServerToolCall, StopReason, ToolUse, Usage,
+    server_tool_calls, text_of, tool_result_block, tool_uses,
 };
 use serde_json::{Value, json};
 
@@ -68,6 +68,8 @@ pub struct RunOutcome {
     pub model: String,
     pub usage: Usage,
     pub model_calls: u32,
+    /// Estimated list-price cost; `None` if any call's model was unpriced.
+    pub cost_usd: Option<f64>,
 }
 
 struct LoopResult {
@@ -76,6 +78,7 @@ struct LoopResult {
     model: String,
     usage: Usage,
     model_calls: u32,
+    cost_usd: Option<f64>,
 }
 
 pub struct Agent {
@@ -140,6 +143,7 @@ impl Agent {
                     model: r.model,
                     usage: r.usage,
                     model_calls: r.model_calls,
+                    cost_usd: r.cost_usd,
                 })
             }
             Err(e) => {
@@ -214,6 +218,7 @@ impl Agent {
 
         let mut request = self.base_request(role);
         let mut usage = Usage::default();
+        let mut cost = Some(0.0);
         let mut container: Option<String> = None;
         let mut pauses = 0;
         let max_calls = self.config.agent.max_iterations;
@@ -227,10 +232,21 @@ impl Agent {
                 .create(&request)
                 .await
                 .context("calling the Claude API")?;
-            if let Err(e) = self.store.record_llm_call(Some(job_id), &resp) {
+            let call_cost = self.config.pricing.call_cost(&resp.model, &resp.usage);
+            if call_cost.is_none() {
+                tracing::warn!(
+                    model = resp.model,
+                    "no price entry for model; cost not estimated"
+                );
+            }
+            cost = cost.zip(call_cost).map(|(a, b)| a + b);
+            if let Err(e) = self.store.record_llm_call(Some(job_id), &resp, call_cost) {
                 tracing::error!(error = %e, job_id, "could not record model call");
             }
             usage.add(&resp.usage);
+            for call in server_tool_calls(&resp.content) {
+                self.audit_server_tool(job_id, &call);
+            }
             let model = resp.model.clone();
             if let Some(c) = &resp.container {
                 container = Some(c.id.clone());
@@ -250,6 +266,7 @@ impl Agent {
                 model: model.clone(),
                 usage: usage.clone(),
                 model_calls: call,
+                cost_usd: cost,
             };
             match resp.stop() {
                 StopReason::ToolUse => {
@@ -312,6 +329,25 @@ impl Agent {
             .append_message(job_id, messages.len() as i64, &message)?;
         messages.push(message);
         Ok(())
+    }
+
+    /// Records a call made by a server-side tool. These run inside the API, so
+    /// the policy gate never sees them; the audit log still should.
+    fn audit_server_tool(&self, job_id: &str, call: &ServerToolCall) {
+        let (output, is_error) = summarize_server_result(call.result.as_ref());
+        let entry = AuditEntry {
+            job_id: Some(job_id.to_string()),
+            event: "server_tool_call".into(),
+            tool: Some(call.name.clone()),
+            class: Some("read".into()),
+            decision: Some("server".into()),
+            input: Some(call.input.to_string()),
+            output: Some(output),
+            is_error,
+        };
+        if let Err(e) = self.store.audit(&entry) {
+            tracing::error!(error = %e, job_id, tool = call.name, "could not write audit entry");
+        }
     }
 
     /// Runs one tool call through the policy gate and returns its `tool_result`
@@ -381,6 +417,59 @@ impl Agent {
             tracing::error!(error = %e, job_id, tool = tool_use.name, "could not write audit entry");
         }
         tool_result_block(&tool_use.id, content, is_error)
+    }
+}
+
+/// A short, human-readable record of a server tool result: the pages a search
+/// returned or a fetch read, or the error. Bulky and opaque fields (page text,
+/// encrypted content) are left out.
+fn summarize_server_result(result: Option<&Value>) -> (String, bool) {
+    let Some(result) = result else {
+        return ("(no result in this response)".into(), false);
+    };
+    let content = result.get("content").unwrap_or(&Value::Null);
+    let error_code = |v: &Value| {
+        let kind = v.get("type").and_then(Value::as_str)?;
+        kind.ends_with("_error").then(|| {
+            v.get("error_code")
+                .and_then(Value::as_str)
+                .unwrap_or(kind)
+                .to_string()
+        })
+    };
+    if let Some(code) = error_code(content) {
+        return (format!("error: {code}"), true);
+    }
+    let page = |v: &Value| {
+        let url = v.get("url").and_then(Value::as_str)?;
+        let title = v
+            .get("title")
+            .or_else(|| v.pointer("/content/title"))
+            .and_then(Value::as_str);
+        Some(match title {
+            Some(t) if !t.is_empty() => format!("{t} <{url}>"),
+            _ => format!("<{url}>"),
+        })
+    };
+    match content {
+        Value::Array(items) => {
+            let pages: Vec<String> = items.iter().filter_map(page).collect();
+            if pages.is_empty() {
+                (format!("{} result(s)", items.len()), false)
+            } else {
+                (pages.join("\n"), false)
+            }
+        }
+        other => match page(other) {
+            Some(p) => (p, false),
+            None => {
+                let kind = result
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("result");
+                (kind.to_string(), false)
+            }
+        },
     }
 }
 
