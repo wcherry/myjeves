@@ -84,6 +84,17 @@ password_env = "JEEVES_WEB_PASSWORD"
 session_days = 30
 api_wait_secs = 60               # POST /api/ask waits this long for an answer
 
+# Scheduled jobs (`jeeves serve`). Create them by asking ("every weekday at
+# 7, summarise the printer and the weather"); manage them on the dashboard.
+# Times are local: set TZ in .env when running in Docker.
+[scheduler]
+enabled = true
+min_interval_minutes = 60        # cost guard: no schedule runs more often
+max_schedules = 20
+late_grace_minutes = 15          # later than this (Jeeves was down) = missed
+max_retries = 3                  # failed runs retry after 2, 10, 30 minutes
+history_runs = 2                 # earlier runs of a schedule given as context
+
 # Home Assistant. Enabled when both environment variables are set (.env).
 [home_assistant]
 url_env = "JEEVES_HA_URL"

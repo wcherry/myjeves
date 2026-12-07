@@ -23,7 +23,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
-use jeeves_core::{Ask, Config, Dispatcher, JobKind, Store};
+use jeeves_core::{Ask, Config, Dispatcher, JobKind, SchedulePatch, Scheduler, Store};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -38,15 +38,17 @@ const JOB_LIST_LIMIT: usize = 30;
 const FAILED_LOGIN_DELAY: Duration = Duration::from_secs(1);
 
 pub struct AppState {
-    pub dispatcher: Dispatcher,
+    pub dispatcher: Arc<Dispatcher>,
     pub store: Arc<Store>,
     pub config: Arc<Config>,
     pub confirmations: Arc<WebConfirmations>,
     pub password: Password,
+    /// `None` when the scheduler is off.
+    pub scheduler: Option<Arc<Scheduler>>,
 }
 
 impl AppState {
-    fn confirmer(&self) -> Arc<WebConfirmer> {
+    pub fn confirmer(&self) -> Arc<WebConfirmer> {
         Arc::new(WebConfirmer {
             confirmations: self.confirmations.clone(),
             timeout: Duration::from_secs(self.config.chat.confirm_timeout_secs),
@@ -60,6 +62,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/ask", post(ask_form))
         .route("/jobs/{id}", get(job_page))
         .route("/confirm/{id}", post(confirm))
+        .route("/schedules/{id}/{action}", post(schedule_action))
         .route("/audit", get(audit_page))
         .route("/logout", post(logout))
         .route("/api/ask", post(api_ask))
@@ -192,8 +195,13 @@ async fn home(State(state): State<Arc<AppState>>) -> Response {
             .store
             .usage_totals(None, Some(&month_start.to_rfc3339()))?;
         let label = format!("since {}", month_start.format("%b %-d"));
+        let schedules = match &state.scheduler {
+            Some(s) => s.schedules().list()?,
+            None => Vec::new(),
+        };
         Ok(views::home(
             &state.confirmations.list(),
+            &schedules,
             &jobs,
             &month,
             &label,
@@ -223,8 +231,13 @@ async fn job_page(State(state): State<Arc<AppState>>, Path(id): Path<String>) ->
         let usage = state.store.usage_totals(Some(&id), None)?;
         let mut audit = state.store.audit_entries(Some(&id), 100)?;
         audit.reverse();
+        let schedule = match (&job.schedule_id, &state.scheduler) {
+            (Some(sid), Some(s)) => s.schedules().get(sid)?,
+            _ => None,
+        };
         Ok(Some(views::job(
             &job,
+            schedule.as_ref(),
             &usage,
             &state.confirmations.for_job(&id),
             &audit,
@@ -288,6 +301,40 @@ async fn confirm(
             "That confirmation was already answered or has expired (unanswered requests are declined).",
         )
         .into_response(),
+    }
+}
+
+async fn schedule_action(
+    State(state): State<Arc<AppState>>,
+    Path((id, action)): Path<(String, String)>,
+) -> Response {
+    let Some(scheduler) = &state.scheduler else {
+        return views::message(
+            "Scheduler off",
+            "The scheduler is turned off in the configuration.",
+        )
+        .into_response();
+    };
+    let schedules = scheduler.schedules();
+    let result = match action.as_str() {
+        "pause" | "resume" => schedules
+            .update(
+                &id,
+                SchedulePatch {
+                    enabled: Some(action == "resume"),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map(|_| None),
+        "run" => scheduler.run_now(&id).map(Some),
+        "delete" => schedules.delete(&id).map(|_| None),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match result {
+        Ok(Some(job_id)) => Redirect::to(&format!("/jobs/{job_id}")).into_response(),
+        Ok(None) => Redirect::to("/#schedules").into_response(),
+        Err(e) => views::message("Couldn't do that", &format!("{e:#}")).into_response(),
     }
 }
 

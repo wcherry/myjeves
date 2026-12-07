@@ -134,6 +134,27 @@ impl Ha {
     }
 }
 
+/// Sunrise and sunset from `sun.sun`, for sun-relative schedules.
+#[async_trait]
+impl jeeves_core::SunTimes for Ha {
+    async fn next_event(
+        &self,
+        event: jeeves_core::SunEvent,
+    ) -> Result<chrono::DateTime<chrono::Utc>> {
+        let sun = self.client.state("sun.sun").await?;
+        let key = match event {
+            jeeves_core::SunEvent::Sunrise => "next_rising",
+            jeeves_core::SunEvent::Sunset => "next_setting",
+        };
+        let text = sun
+            .attr_str(key)
+            .with_context(|| format!("sun.sun has no {key}"))?;
+        Ok(chrono::DateTime::parse_from_rfc3339(text)
+            .with_context(|| format!("sun.sun {key}: {text}"))?
+            .with_timezone(&chrono::Utc))
+    }
+}
+
 /// Registers the Home Assistant tools.
 pub fn register(registry: &mut ToolRegistry, ha: Arc<Ha>) -> Result<()> {
     registry.register(Arc::new(FindEntities(ha.clone())))?;

@@ -8,15 +8,21 @@ pub mod dispatch;
 pub mod policy;
 pub mod pricing;
 pub mod router;
+pub mod schedule;
+pub mod scheduler;
 pub mod store;
 pub mod tool;
 
 pub use agent::{Agent, JobKind, JobStatus, PreparedJob, RunOutcome, RunRequest, Turn};
 pub use chat::{ChatService, ChatSink, IncomingMessage};
-pub use config::{ChatConfig, Config, HomeAssistantConfig, MatrixConfig, WebConfig};
-pub use dispatch::{Ask, Dispatched, Dispatcher};
+pub use config::{
+    ChatConfig, Config, HomeAssistantConfig, MatrixConfig, SchedulerConfig, WebConfig,
+};
+pub use dispatch::{Ask, Dispatched, Dispatcher, Start};
 pub use policy::{ConfirmRequest, Confirmer, Decision, DenyAll, PolicyConfig, ToolClass};
 pub use pricing::PricingConfig;
 pub use router::{Route, Router};
-pub use store::Store;
+pub use schedule::{NewSchedule, SchedulePatch, ScheduleView, Schedules, Spec, SunEvent, SunTimes};
+pub use scheduler::Scheduler;
+pub use store::{ScheduleRow, Store};
 pub use tool::{Tool, ToolContext, ToolRegistry, usable_read_only};

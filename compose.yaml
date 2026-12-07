@@ -12,6 +12,8 @@ services:
     env_file: .env
     environment:
       RUST_LOG: ${RUST_LOG:-info}
+      # Schedules and times use this zone; set TZ in .env (e.g. America/Los_Angeles).
+      TZ: ${TZ:-UTC}
     ports:
       # All host interfaces: LAN and Tailscale. The dashboard needs the password.
       - "8080:8080"

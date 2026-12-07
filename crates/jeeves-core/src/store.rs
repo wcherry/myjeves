@@ -97,7 +97,35 @@ const MIGRATIONS: &[(&str, &str)] = &[
     );
     "#,
     ),
+    (
+        "0005_schedules",
+        r#"
+    CREATE TABLE schedules (
+        id            TEXT PRIMARY KEY NOT NULL,
+        title         TEXT NOT NULL,
+        prompt        TEXT NOT NULL,
+        kind          TEXT NOT NULL,
+        spec          TEXT NOT NULL,
+        catch_up      INTEGER NOT NULL DEFAULT 1,
+        enabled       INTEGER NOT NULL DEFAULT 1,
+        next_run_at   TEXT,
+        last_run_at   TEXT,
+        last_job_id   TEXT,
+        last_status   TEXT,
+        failures      INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        created_by_job TEXT
+    );
+    CREATE INDEX schedules_due ON schedules (enabled, next_run_at);
+    ALTER TABLE jobs ADD COLUMN schedule_id TEXT;
+    ALTER TABLE jobs ADD COLUMN retry_of TEXT;
+    CREATE INDEX jobs_schedule ON jobs (schedule_id, created_at);
+    "#,
+    ),
 ];
+
+/// Columns read into a `JobRow`, in `job_from_row` order.
+const JOB_COLUMNS: &str = "id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at, schedule_id, retry_of";
 
 /// Longest tool output kept in the audit log.
 const AUDIT_OUTPUT_LIMIT: usize = 4000;
@@ -117,7 +145,7 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{}… [{} bytes truncated]", &s[..end], s.len() - end)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewJob<'a> {
     pub id: &'a str,
     pub kind: &'a str,
@@ -125,6 +153,8 @@ pub struct NewJob<'a> {
     pub role: &'a str,
     pub prompt: &'a str,
     pub conversation: Option<&'a str>,
+    pub schedule_id: Option<&'a str>,
+    pub retry_of: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +170,10 @@ pub struct JobRow {
     pub error: Option<String>,
     pub created_at: String,
     pub finished_at: Option<String>,
+    /// Schedule that started the job.
+    pub schedule_id: Option<String>,
+    /// Job this one re-runs (after a restart interrupted it).
+    pub retry_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -255,8 +289,8 @@ impl Store {
 
     pub fn create_job(&self, job: &NewJob<'_>) -> Result<()> {
         self.conn().execute(
-            "INSERT INTO jobs (id, kind, source, role, prompt, conversation, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
+            "INSERT INTO jobs (id, kind, source, role, prompt, conversation, status, created_at, schedule_id, retry_of)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
             params![
                 job.id,
                 job.kind,
@@ -264,7 +298,9 @@ impl Store {
                 job.role,
                 job.prompt,
                 job.conversation,
-                now()
+                now(),
+                job.schedule_id,
+                job.retry_of
             ],
         )?;
         Ok(())
@@ -288,8 +324,10 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at
-                 FROM jobs WHERE id = ?1",
+                &format!(
+                    "SELECT {JOB_COLUMNS}
+                 FROM jobs WHERE id = ?1"
+                ),
                 [id],
                 job_from_row,
             )
@@ -298,23 +336,205 @@ impl Store {
 
     pub fn recent_jobs(&self, limit: usize) -> Result<Vec<JobRow>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at
-             FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?1",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS}
+             FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?1"
+        ))?;
         let rows = stmt.query_map([limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Marks jobs left `running` by a previous process as failed. Returns how
     /// many there were.
-    pub fn fail_interrupted_jobs(&self) -> Result<usize> {
-        Ok(self.conn().execute(
+    /// Marks jobs left running by a stopped service as failed and returns
+    /// them, so the caller can re-run the ones that are safe to repeat.
+    pub fn fail_interrupted_jobs(&self) -> Result<Vec<JobRow>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let jobs = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {JOB_COLUMNS} FROM jobs WHERE status = 'running' ORDER BY created_at"
+            ))?;
+            stmt.query_map([], job_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.execute(
             "UPDATE jobs SET status = 'failed', error = 'interrupted: the service stopped while it ran',
                              finished_at = ?1
              WHERE status = 'running'",
             [now()],
+        )?;
+        tx.commit()?;
+        Ok(jobs)
+    }
+
+    /// Whether some job already re-runs `job_id`.
+    pub fn has_retry(&self, job_id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM jobs WHERE retry_of = ?1 LIMIT 1",
+                [job_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Recent jobs started by a schedule, newest first.
+    pub fn schedule_jobs(&self, schedule_id: &str, limit: usize) -> Result<Vec<JobRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE schedule_id = ?1
+             ORDER BY created_at DESC, id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![schedule_id, limit as i64], job_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ------------------------------------------------------------ schedules
+
+    pub fn create_schedule(&self, s: &ScheduleRow) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO schedules (id, title, prompt, kind, spec, catch_up, enabled, next_run_at,
+                                    failures, created_at, created_by_job)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+            params![
+                s.id,
+                s.title,
+                s.prompt,
+                s.kind,
+                s.spec,
+                s.catch_up,
+                s.enabled,
+                s.next_run_at,
+                s.created_at,
+                s.created_by_job
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the editable fields (title, prompt, kind, spec, catch_up,
+    /// enabled, next_run_at). Run history is left alone.
+    pub fn update_schedule(&self, s: &ScheduleRow) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE schedules SET title = ?2, prompt = ?3, kind = ?4, spec = ?5, catch_up = ?6,
+                                  enabled = ?7, next_run_at = ?8
+             WHERE id = ?1",
+            params![
+                s.id,
+                s.title,
+                s.prompt,
+                s.kind,
+                s.spec,
+                s.catch_up,
+                s.enabled,
+                s.next_run_at
+            ],
+        )? > 0)
+    }
+
+    pub fn delete_schedule(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM schedules WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    pub fn schedule(&self, id: &str) -> Result<Option<ScheduleRow>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE id = ?1"),
+                [id],
+                schedule_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn schedules(&self) -> Result<Vec<ScheduleRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SCHEDULE_COLUMNS} FROM schedules
+             ORDER BY enabled DESC, next_run_at IS NULL, next_run_at, created_at"
+        ))?;
+        let rows = stmt.query_map([], schedule_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn count_schedules(&self) -> Result<usize> {
+        let n: i64 = self
+            .conn()
+            .query_row("SELECT COUNT(*) FROM schedules", [], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
+    /// Enabled schedules due at or before `at` (RFC 3339 UTC).
+    pub fn due_schedules(&self, at: &str) -> Result<Vec<ScheduleRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SCHEDULE_COLUMNS} FROM schedules
+             WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1
+             ORDER BY next_run_at"
+        ))?;
+        let rows = stmt.query_map([at], schedule_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records that a run started and when the next one is due (`None`
+    /// finishes the schedule, which also disables it).
+    pub fn schedule_started(
+        &self,
+        id: &str,
+        job_id: &str,
+        next_run_at: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE schedules SET last_run_at = ?2, last_job_id = ?3, last_status = 'running',
+                                  next_run_at = ?4, enabled = CASE WHEN ?4 IS NULL THEN 0 ELSE enabled END
+             WHERE id = ?1",
+            params![id, now(), job_id, next_run_at],
+        )?;
+        Ok(())
+    }
+
+    /// Moves the next run without starting one (skipped or retried runs).
+    pub fn set_schedule_next(&self, id: &str, next_run_at: Option<&str>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE schedules SET next_run_at = ?2,
+                                  enabled = CASE WHEN ?2 IS NULL THEN 0 ELSE enabled END
+             WHERE id = ?1",
+            params![id, next_run_at],
+        )?;
+        Ok(())
+    }
+
+    /// Schedules a retry of a failed run (re-enabling a finished one-shot).
+    pub fn retry_schedule(&self, id: &str, at: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE schedules SET next_run_at = ?2, enabled = 1 WHERE id = ?1",
+            params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// After a restart: runs that were in progress ended as failed.
+    pub fn fail_running_schedules(&self) -> Result<usize> {
+        Ok(self.conn().execute(
+            "UPDATE schedules SET last_status = 'failed', failures = failures + 1
+             WHERE last_status = 'running'",
+            [],
         )?)
+    }
+
+    /// Records how a run ended. `failures` counts consecutive failed runs.
+    pub fn schedule_finished(&self, id: &str, status: &str, failures: u32) -> Result<()> {
+        self.conn().execute(
+            "UPDATE schedules SET last_status = ?2, failures = ?3 WHERE id = ?1",
+            params![id, status, failures],
+        )?;
+        Ok(())
     }
 
     /// Finished jobs in a conversation since `since` (RFC 3339), oldest
@@ -327,10 +547,10 @@ impl Store {
     ) -> Result<Vec<JobRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at
+            &format!("SELECT {JOB_COLUMNS}
              FROM jobs
              WHERE conversation = ?1 AND created_at >= ?2 AND status <> 'running' AND result IS NOT NULL
-             ORDER BY created_at DESC, id DESC LIMIT ?3",
+             ORDER BY created_at DESC, id DESC LIMIT ?3"),
         )?;
         let rows = stmt.query_map(params![conversation, since, limit as i64], job_from_row)?;
         let mut jobs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -510,6 +730,51 @@ fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         error: r.get(8)?,
         created_at: r.get(9)?,
         finished_at: r.get(10)?,
+        schedule_id: r.get(11)?,
+        retry_of: r.get(12)?,
+    })
+}
+
+/// Columns read into a `ScheduleRow`, in `schedule_from_row` order.
+const SCHEDULE_COLUMNS: &str = "id, title, prompt, kind, spec, catch_up, enabled, next_run_at, last_run_at, last_job_id, last_status, failures, created_at, created_by_job";
+
+/// A stored schedule. `spec` is JSON (see `schedule::Spec`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScheduleRow {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    /// `interactive` (full toolset) or `research` (read-only).
+    pub kind: String,
+    pub spec: String,
+    /// Run once when the service comes back after missing a run.
+    pub catch_up: bool,
+    pub enabled: bool,
+    pub next_run_at: Option<String>,
+    pub last_run_at: Option<String>,
+    pub last_job_id: Option<String>,
+    pub last_status: Option<String>,
+    pub failures: u32,
+    pub created_at: String,
+    pub created_by_job: Option<String>,
+}
+
+fn schedule_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
+    Ok(ScheduleRow {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        prompt: r.get(2)?,
+        kind: r.get(3)?,
+        spec: r.get(4)?,
+        catch_up: r.get(5)?,
+        enabled: r.get(6)?,
+        next_run_at: r.get(7)?,
+        last_run_at: r.get(8)?,
+        last_job_id: r.get(9)?,
+        last_status: r.get(10)?,
+        failures: r.get(11)?,
+        created_at: r.get(12)?,
+        created_by_job: r.get(13)?,
     })
 }
 
@@ -528,6 +793,7 @@ mod tests {
                 role: "assistant",
                 prompt: "hi",
                 conversation: Some("room"),
+                ..Default::default()
             })
             .unwrap();
     }
@@ -594,6 +860,7 @@ mod tests {
                 role: "assistant",
                 prompt: id,
                 conversation: Some(conv),
+                ..Default::default()
             })
             .unwrap()
         };
@@ -624,11 +891,11 @@ mod tests {
                 .is_empty()
         );
 
-        assert_eq!(s.fail_interrupted_jobs().unwrap(), 1);
+        assert_eq!(s.fail_interrupted_jobs().unwrap().len(), 1);
         let a4 = s.job("a4").unwrap().unwrap();
         assert_eq!(a4.status, "failed");
         assert!(a4.error.unwrap().contains("interrupted"));
-        assert_eq!(s.fail_interrupted_jobs().unwrap(), 0);
+        assert!(s.fail_interrupted_jobs().unwrap().is_empty());
     }
 
     #[test]

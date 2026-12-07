@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
     println!("{} entities", index.len());
     let ctx = ToolContext {
         job_id: "probe".into(),
+        ..Default::default()
     };
     let find = FindEntities(ha.clone());
     let overview: Value = serde_json::from_str(&find.call(json!({}), &ctx).await?)?;

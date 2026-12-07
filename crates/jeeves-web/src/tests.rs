@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request as HttpRequest};
 use jeeves_core::{
-    Agent, DenyAll, Router as JobRouter, Tool, ToolClass, ToolContext, ToolRegistry,
+    Agent, DenyAll, NewSchedule, Router as JobRouter, Schedules, Spec, Tool, ToolClass,
+    ToolContext, ToolRegistry,
 };
 use jeeves_llm::{LlmBackend, LlmError, MessagesRequest, MessagesResponse};
 use serde_json::Value;
@@ -103,12 +104,25 @@ fn app(responses: Vec<Value>) -> App {
         Arc::new(DenyAll),
     ));
     let router = JobRouter::new(llm, store.clone(), config.clone());
+    let dispatcher = Arc::new(Dispatcher::new(
+        agent,
+        router,
+        store.clone(),
+        config.clone(),
+    ));
+    let schedules = Arc::new(Schedules::new(store.clone(), config.clone(), None));
+    let scheduler = Arc::new(Scheduler::new(
+        schedules,
+        dispatcher.clone(),
+        Arc::new(DenyAll),
+    ));
     let state = Arc::new(AppState {
-        dispatcher: Dispatcher::new(agent, router, store.clone(), config.clone()),
+        dispatcher,
         store,
         config,
         confirmations: Arc::default(),
         password: Password::new(PASSWORD).unwrap(),
+        scheduler: Some(scheduler),
     });
     App {
         router: super::router(state.clone()),
@@ -443,4 +457,86 @@ async fn api_ask_interactive_and_research() {
         .send(api("/api/ask", Some(PASSWORD), json!({"prompt": "  "})))
         .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn schedules_are_listed_and_managed() {
+    let app = app(vec![answer("Printer idle.")]);
+    let cookie = app.login().await;
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(page.contains("None yet."), "empty state");
+
+    let schedules = app.state.scheduler.as_ref().unwrap().schedules().clone();
+    let id = schedules
+        .create(NewSchedule {
+            title: "Morning <digest>".into(),
+            prompt: "Summarise the printer".into(),
+            kind: JobKind::Interactive,
+            spec: Spec::Cron {
+                cron: "0 7 * * *".into(),
+            },
+            catch_up: true,
+            created_by_job: None,
+        })
+        .await
+        .unwrap()
+        .row
+        .id;
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(page.contains("Morning &lt;digest&gt;"), "escaped title");
+    assert!(page.contains("(cron 0 7 * * *)"));
+    assert!(page.contains(&format!("/schedules/{id}/pause")));
+
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/schedules/{id}/pause"),
+            Some(&cookie),
+            "",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(!schedules.get(&id).unwrap().unwrap().row.enabled);
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(page.contains("paused") && page.contains(&format!("/schedules/{id}/resume")));
+
+    // Run now: a job linked to the schedule, shown on its page.
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/schedules/{id}/run"),
+            Some(&cookie),
+            "",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let location = resp.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let job_id = location.trim_start_matches("/jobs/").to_string();
+    let job = app.wait_for_job(&job_id).await;
+    assert_eq!(job.schedule_id.as_deref(), Some(id.as_str()));
+    let page = text(app.send(get_req(&location, Some(&cookie))).await).await;
+    assert!(page.contains("From schedule") && page.contains("Morning &lt;digest&gt;"));
+
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/schedules/{id}/delete"),
+            Some(&cookie),
+            "",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(schedules.list().unwrap().is_empty());
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/schedules/{id}/explode"),
+            Some(&cookie),
+            "",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }

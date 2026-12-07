@@ -119,6 +119,7 @@ async fn ha(token: &str) -> (Arc<Ha>, S) {
 fn ctx() -> ToolContext {
     ToolContext {
         job_id: "job".into(),
+        ..Default::default()
     }
 }
 
@@ -393,4 +394,18 @@ async fn index_is_cached_and_invalidated() {
     assert!(ha.cached().is_some(), "kept for classification");
     let c = ha.index().await.unwrap();
     assert!(!Arc::ptr_eq(&a, &c), "reloaded");
+}
+
+#[tokio::test]
+async fn sun_times_come_from_sun_sun() {
+    use jeeves_core::{SunEvent, SunTimes};
+    let (ha, _) = ha(TOKEN).await;
+    let rise = ha.next_event(SunEvent::Sunrise).await.unwrap();
+    assert_eq!(rise.to_rfc3339(), "2026-12-08T15:05:00+00:00");
+    let err = ha
+        .next_event(SunEvent::Sunset)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("next_setting"), "{err}");
 }

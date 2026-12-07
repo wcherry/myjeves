@@ -1,6 +1,7 @@
 //! Server-rendered pages. `maud` escapes every interpolated value; the only
 //! unescaped HTML is the output of [`markdown::render`], which sanitises.
 
+use jeeves_core::ScheduleView;
 use jeeves_core::store::{AuditRow, JobRow, UsageTotals};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
@@ -35,7 +36,8 @@ table { border-collapse:collapse; width:100%; font-size:.92rem; }
 th, td { text-align:left; padding:.4rem .5rem; border-bottom:1px solid var(--line); vertical-align:top; }
 td.num, th.num { text-align:right; white-space:nowrap; }
 .badge { display:inline-block; font-size:.78rem; padding:0 .45rem; border-radius:999px; border:1px solid currentColor; white-space:nowrap; }
-.s-running { color:var(--accent); } .s-completed { color:var(--ok); } .s-failed, .s-refused { color:var(--bad); } .s-truncated { color:var(--warn); }
+.s-running { color:var(--accent); } .s-completed { color:var(--ok); } .s-failed, .s-refused { color:var(--bad); } .s-truncated, .s-missed { color:var(--warn); } .s-paused { color:var(--muted); }
+form.inline { display:inline; } .actions { white-space:nowrap; } .actions button { padding:.15rem .55rem; font-size:.82rem; }
 pre { white-space:pre-wrap; word-break:break-word; background:var(--card); padding:.6rem; border-radius:8px; font-size:.85rem; }
 .answer { line-height:1.6; } .answer table { margin:.5rem 0; }
 .stats { display:flex; gap:1.5rem; flex-wrap:wrap; } .stats div b { display:block; font-size:1.2rem; }
@@ -166,6 +168,7 @@ pub struct JobListItem {
 
 pub fn home(
     pending: &[PendingView],
+    schedules: &[ScheduleView],
     jobs: &[JobListItem],
     month: &UsageTotals,
     month_label: &str,
@@ -181,6 +184,7 @@ pub fn home(
                 h2 { "Waiting for you" }
                 @for p in pending { (confirmation_card(p, true)) }
             }
+            (schedules_section(schedules))
             h2 { "Jobs" }
             @if jobs.is_empty() {
                 p.muted { "Nothing yet." }
@@ -191,7 +195,11 @@ pub fn home(
                         @for item in jobs {
                             tr {
                                 td.muted { (local_time(&item.job.created_at)) }
-                                td { (status_badge(&item.job.status)) @if item.job.kind == "research" { " " span.badge.muted { "research" } } }
+                                td {
+                                    (status_badge(&item.job.status))
+                                    @if item.job.kind == "research" { " " span.badge.muted { "research" } }
+                                    @if item.job.schedule_id.is_some() { " " span.badge.muted { "scheduled" } }
+                                }
                                 td { a href={ "/jobs/" (item.job.id) } { (one_line(&item.job.prompt, 90)) } }
                                 td.num { (cost_label(&item.usage)) }
                             }
@@ -210,8 +218,64 @@ pub fn home(
     )
 }
 
+fn schedules_section(schedules: &[ScheduleView]) -> Markup {
+    html! {
+        h2 id="schedules" { "Schedules" }
+        @if schedules.is_empty() {
+            p.muted { "None yet. Ask for one, e.g. “every weekday at 7, summarise the printer and the weather”." }
+        } @else {
+            table {
+                thead { tr { th { "Schedule" } th { "When" } th { "Next" } th { "Last run" } th {} } }
+                tbody {
+                    @for s in schedules {
+                        @let r = &s.row;
+                        tr {
+                            td {
+                                (r.title)
+                                @if s.kind == jeeves_core::JobKind::Research { " " span.badge.muted { "research" } }
+                                br; span.muted { (one_line(&r.prompt, 70)) }
+                            }
+                            td { (s.describe()) }
+                            td.muted {
+                                @if !r.enabled { span.badge.s-paused { @if r.next_run_at.is_some() { "paused" } @else { "done" } } }
+                                @else if let Some(next) = &r.next_run_at { (local_time(next)) }
+                            }
+                            td {
+                                @if let (Some(job), Some(status)) = (&r.last_job_id, &r.last_status) {
+                                    a href={ "/jobs/" (job) } { (status_badge(status)) }
+                                    @if r.failures > 0 && status != "running" { " " span.muted { (r.failures) " failed" } }
+                                } @else if let Some(status) = &r.last_status {
+                                    (status_badge(status))
+                                } @else { span.muted { "never" } }
+                            }
+                            td.actions {
+                                @if r.enabled {
+                                    (schedule_button(&r.id, "pause", "Pause"))
+                                } @else if r.next_run_at.is_some() {
+                                    (schedule_button(&r.id, "resume", "Resume"))
+                                }
+                                " " (schedule_button(&r.id, "run", "Run now"))
+                                " " (schedule_button(&r.id, "delete", "Delete"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn schedule_button(id: &str, action: &str, label: &str) -> Markup {
+    html! {
+        form.inline method="post" action={ "/schedules/" (id) "/" (action) } {
+            button.secondary type="submit" { (label) }
+        }
+    }
+}
+
 pub fn job(
     job: &JobRow,
+    schedule: Option<&ScheduleView>,
     usage: &UsageTotals,
     pending: &[PendingView],
     audit: &[AuditRow],
@@ -228,6 +292,16 @@ pub fn job(
                 " · " (cost_label(usage))
                 @if usage.calls > 0 { " · " (usage.calls) " model call(s)" }
                 @if usage.web_search_requests > 0 { " · " (usage.web_search_requests) " search(es)" }
+            }
+            @if let Some(id) = &job.schedule_id {
+                p.muted {
+                    "From schedule "
+                    @if let Some(s) = schedule { b { (s.row.title) } " (" (s.describe()) ")" }
+                    @else { "(deleted) " (id) }
+                }
+            }
+            @if let Some(old) = &job.retry_of {
+                p.muted { "Re-run of " a href={ "/jobs/" (old) } { "a job a restart interrupted" } "." }
             }
             div.card { (job.prompt) }
             @for p in pending { (confirmation_card(p, false)) }

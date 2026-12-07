@@ -4,7 +4,7 @@ A self-hosted personal assistant: background research, scheduling, Home Assistan
 
 See [docs/architecture.md](docs/architecture.md) for the design and the phased plan.
 
-## Status: phase 3 (Home Assistant)
+## Status: phase 4 (scheduler)
 
 What exists so far:
 
@@ -42,6 +42,12 @@ Add `JEEVES_HA_URL` and `JEEVES_HA_TOKEN` to `.env` (token: HA profile → Secur
 
 Check the connection without the model: `cargo run -p jeeves-ha --example ha_probe`.
 
+### Schedules
+
+Ask for recurring or one-off work: "every weekday at 7, summarise the printer and the weather", "every Sunday evening, research new 3D printing filament releases", "tomorrow at 9, check whether the print finished". Each run is a job on the dashboard, where the **Schedules** section shows the next run and the last result and has Pause, Resume, Run now and Delete. Timing: cron, every N minutes, once, or daily at sunrise/sunset plus an offset (needs Home Assistant). Research schedules can search the web but can't act; task schedules can use Home Assistant but shouldn't read web pages. Light timing ("lights on 30 minutes before sunrise") still goes to Home Assistant automations.
+
+Runs missed while Jeeves was down run once on restart (or are skipped if the schedule says so); failed runs retry after 2, 10 and 30 minutes; research jobs a restart interrupted run again. In Docker set `TZ` in `.env`, or times are UTC. `jeeves schedules` lists them from the command line.
+
 ### API
 
 ```sh
@@ -65,6 +71,7 @@ cargo run -- history                    # recent jobs with tokens and estimated 
 cargo run -- usage [--days 7]           # totals for this month (or the last N days)
 cargo run -- audit                      # every tool call (ours and Anthropic's web tools) and its policy decision
 cargo run -- config                     # effective configuration
+cargo run -- schedules                  # scheduled jobs
 JEEVES_WEB_PASSWORD=... cargo run -- serve   # dashboard on :8080
 ```
 

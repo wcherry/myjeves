@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use jeeves_core::store::UsageTotals;
 use jeeves_core::{
     Agent, Config, ConfirmRequest, Confirmer, DenyAll, Dispatcher, JobStatus, Router, RunRequest,
-    Store, ToolRegistry,
+    Scheduler, Schedules, Store, ToolRegistry,
 };
 use jeeves_llm::{ClaudeClient, ClientOptions};
 
@@ -55,7 +55,9 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Run the service: dashboard and HTTP API (plus Matrix if built with it)
+    /// List schedules (create them by asking, e.g. "every weekday at 7, ...")
+    Schedules,
+    /// Run the service: dashboard and HTTP API, scheduler (plus Matrix if built with it)
     Serve,
     /// Print the effective configuration
     Config,
@@ -114,6 +116,7 @@ async fn main() -> Result<()> {
         Command::Ask { role, prompt } => ask(config, role, prompt.join(" ")).await,
         Command::Serve => serve(config).await,
         Command::History { limit } => history(&config, limit),
+        Command::Schedules => list_schedules(config),
         Command::Usage { days } => usage(&config, days),
         Command::Audit { job, limit } => audit(&config, job.as_deref(), limit),
         Command::Config => {
@@ -145,25 +148,42 @@ fn claude_client(config: &Config) -> Result<ClaudeClient> {
     )?)
 }
 
-async fn tool_registry(config: &Config) -> Result<ToolRegistry> {
-    let mut tools = ToolRegistry::new();
-    jeeves_tools::register_builtin(&mut tools)?;
-    match jeeves_ha::Ha::from_env(&config.home_assistant)? {
-        Some(ha) => {
-            // Load the entity index now so the first call can be classified.
-            match ha.load().await {
-                Ok(index) => tracing::info!(entities = index.len(), "Home Assistant connected"),
-                Err(e) => {
-                    tracing::warn!(error = %format!("{e:#}"), "Home Assistant not reachable yet")
-                }
-            }
-            jeeves_ha::register(&mut tools, Arc::new(ha))?;
-        }
-        None => tracing::info!(
+/// Connects to Home Assistant if it is configured.
+async fn connect_ha(config: &Config) -> Result<Option<Arc<jeeves_ha::Ha>>> {
+    let Some(ha) = jeeves_ha::Ha::from_env(&config.home_assistant)? else {
+        tracing::info!(
             "Home Assistant not configured (set {} and {})",
             config.home_assistant.url_env,
             config.home_assistant.token_env
-        ),
+        );
+        return Ok(None);
+    };
+    // Load the entity index now so the first call can be classified.
+    match ha.load().await {
+        Ok(index) => tracing::info!(entities = index.len(), "Home Assistant connected"),
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "Home Assistant not reachable yet"),
+    }
+    Ok(Some(Arc::new(ha)))
+}
+
+fn schedules(
+    config: &Arc<Config>,
+    store: &Arc<Store>,
+    ha: &Option<Arc<jeeves_ha::Ha>>,
+) -> Arc<Schedules> {
+    let sun = ha.clone().map(|ha| ha as Arc<dyn jeeves_core::SunTimes>);
+    Arc::new(Schedules::new(store.clone(), config.clone(), sun))
+}
+
+fn tool_registry(
+    ha: &Option<Arc<jeeves_ha::Ha>>,
+    schedules: &Arc<Schedules>,
+) -> Result<ToolRegistry> {
+    let mut tools = ToolRegistry::new();
+    jeeves_tools::register_builtin(&mut tools)?;
+    jeeves_tools::schedule::register(&mut tools, schedules.clone())?;
+    if let Some(ha) = ha {
+        jeeves_ha::register(&mut tools, ha.clone())?;
     }
     Ok(tools)
 }
@@ -181,17 +201,19 @@ async fn serve(config: Config) -> Result<()> {
     let llm: Arc<dyn jeeves_llm::LlmBackend> = Arc::new(claude_client(&config)?);
     let store = Arc::new(open_store(&config)?);
     let interrupted = store.fail_interrupted_jobs()?;
-    if interrupted > 0 {
+    if !interrupted.is_empty() {
         tracing::warn!(
-            count = interrupted,
+            count = interrupted.len(),
             "marked jobs interrupted by the last shutdown as failed"
         );
     }
 
+    let ha = connect_ha(&config).await?;
+    let schedules = schedules(&config, &store, &ha);
     // Each interface passes its own confirmer per job; this default is unused.
     let agent = Arc::new(Agent::new(
         llm.clone(),
-        Arc::new(tool_registry(&config).await?),
+        Arc::new(tool_registry(&ha, &schedules)?),
         store.clone(),
         config.clone(),
         Arc::new(DenyAll),
@@ -204,13 +226,42 @@ async fn serve(config: Config) -> Result<()> {
             config.clone(),
         )
     };
+    let web_dispatcher = Arc::new(dispatcher(llm.clone()));
+
+    // Scheduled runs and re-runs ask for confirmation on the dashboard.
+    let confirmations: Arc<jeeves_web::confirm::WebConfirmations> = Arc::default();
+    let confirmer = Arc::new(jeeves_web::confirm::WebConfirmer {
+        confirmations: confirmations.clone(),
+        timeout: std::time::Duration::from_secs(config.chat.confirm_timeout_secs),
+    });
+    let scheduler = Arc::new(Scheduler::new(schedules, web_dispatcher.clone(), confirmer));
+    let resumed = scheduler.resume_interrupted(&interrupted);
+    if !resumed.is_empty() {
+        tracing::info!(
+            count = resumed.len(),
+            "re-running interrupted research jobs"
+        );
+    }
+    let scheduler_loop = {
+        let scheduler = scheduler.clone();
+        let enabled = config.scheduler.enabled;
+        async move {
+            if enabled {
+                scheduler.run().await;
+            } else {
+                tracing::info!("scheduler is off ([scheduler] enabled = false)");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
 
     let web_state = Arc::new(jeeves_web::AppState {
-        dispatcher: dispatcher(llm.clone()),
+        dispatcher: web_dispatcher,
         store: store.clone(),
         config: config.clone(),
-        confirmations: Arc::default(),
+        confirmations,
         password,
+        scheduler: config.scheduler.enabled.then_some(scheduler),
     });
     let web = jeeves_web::serve(web_state, &config.web.listen);
     eprintln!("jeeves: dashboard on http://{}", config.web.listen);
@@ -220,6 +271,7 @@ async fn serve(config: Config) -> Result<()> {
     tokio::select! {
         result = web => result,
         result = matrix => result,
+        () = scheduler_loop => Ok(()),
         _ = shutdown_signal() => {
             eprintln!("jeeves: shutting down");
             Ok(())
@@ -275,7 +327,10 @@ async fn shutdown_signal() {
 
 async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
     let client = claude_client(&config)?;
-    let tools = tool_registry(&config).await?;
+    let config = Arc::new(config);
+    let store = Arc::new(open_store(&config)?);
+    let ha = connect_ha(&config).await?;
+    let tools = tool_registry(&ha, &schedules(&config, &store, &ha))?;
 
     let confirmer: Arc<dyn Confirmer> = if std::io::stdin().is_terminal() {
         Arc::new(TerminalConfirmer)
@@ -283,13 +338,7 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
         Arc::new(DenyAll)
     };
 
-    let agent = Agent::new(
-        Arc::new(client),
-        Arc::new(tools),
-        Arc::new(open_store(&config)?),
-        Arc::new(config),
-        confirmer,
-    );
+    let agent = Agent::new(Arc::new(client), Arc::new(tools), store, config, confirmer);
 
     let out = agent
         .run(RunRequest {
@@ -352,6 +401,45 @@ fn cost_label(t: &UsageTotals) -> String {
         (_, 0) => dollars(t.cost_usd),
         (_, _) => format!("{}+", dollars(t.cost_usd)),
     }
+}
+
+fn list_schedules(config: Config) -> Result<()> {
+    let config = Arc::new(config);
+    let store = Arc::new(open_store(&config)?);
+    let list = Schedules::new(store, config, None).list()?;
+    if list.is_empty() {
+        println!("No schedules. Ask Jeeves for one, e.g. \"every weekday at 7, summarise ...\".");
+    }
+    let local = |t: &Option<String>| {
+        t.as_deref()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%a %b %-d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "-".into())
+    };
+    for v in list {
+        let r = &v.row;
+        let state = if r.enabled {
+            "on"
+        } else if r.next_run_at.is_some() {
+            "paused"
+        } else {
+            "done"
+        };
+        println!(
+            "{:<6} {:<28} next {:<18} last {:<10} {}  {}",
+            state,
+            one_line(&r.title, 28),
+            local(&r.next_run_at),
+            r.last_status.as_deref().unwrap_or("-"),
+            v.describe(),
+            r.id,
+        );
+    }
+    Ok(())
 }
 
 fn history(config: &Config, limit: usize) -> Result<()> {

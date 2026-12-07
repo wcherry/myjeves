@@ -72,6 +72,10 @@ pub struct RunRequest {
     /// Used for jobs that read untrusted web content, so injected
     /// instructions can neither act nor copy private data out.
     pub read_only: bool,
+    /// Schedule that started this job.
+    pub schedule_id: Option<String>,
+    /// Job this one re-runs after a restart interrupted it.
+    pub retry_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +211,8 @@ impl Agent {
             role: &request.role,
             prompt: &request.prompt,
             conversation: request.conversation.as_deref(),
+            schedule_id: request.schedule_id.as_deref(),
+            retry_of: request.retry_of.as_deref(),
         })?;
         Ok(PreparedJob {
             job_id,
@@ -518,6 +524,7 @@ impl Agent {
                     Ok(()) => {
                         let ctx = ToolContext {
                             job_id: job_id.to_string(),
+                            source: run.request.source.clone(),
                         };
                         match tool.call(tool_use.input.clone(), &ctx).await {
                             Ok(output) => (output, false),

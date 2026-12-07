@@ -8,9 +8,11 @@ use serde_json::{Value, json};
 use crate::policy::ToolClass;
 
 /// Per-call context handed to a tool.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ToolContext {
     pub job_id: String,
+    /// Where the job came from: `web`, `api`, `cli`, `schedule`, ...
+    pub source: String,
 }
 
 /// A client-side tool the model can call. Results are plain text (usually

@@ -158,7 +158,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 1 ✅ | Router, chat service (history, background research jobs with read-only tools, confirmations), Matrix adapter (optional, not deployed) | — |
 | **2: MVP** ✅ | **Query + dashboard.** `jeeves serve` runs an Axum server on the LAN/tailnet with a login. One page: ask box (interactive answers inline; research runs in the background and lands in the job list), job list and detail with rendered Markdown reports, confirm/decline prompts for pending actions, usage and cost, audit log. `POST /api/ask` JSON API. Docker image + compose. | — |
 | 3 ✅ | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
-| 4 | Scheduler (durable, resumable jobs) + research polish | — |
+| 4 ✅ | Scheduler (durable, resumable jobs) + research polish | — |
 | 5 | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
 | 6 | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
 | 7 | Mobile app: push, confirmations on the go; then watchers (Gladwell) and coach check-ins, which depend on push | — |
@@ -192,6 +192,18 @@ One chat or voice request goes through the router and then the agent loop with t
 - Automations are classified by the most consequential action anywhere inside (including `choose`/`if`/`repeat` branches). New ones get `jeeves_<alias>_<timestamp>` ids; changing or deleting an automation without the `jeeves_` prefix is destructive (confirm).
 - Running an existing script or scene is a reversible write, as the policy table says. Jeeves can't see inside scripts, so a script that unlocks a door would run without asking: add such scripts to `confirm_entities`.
 - Tools that read private data (`reads_private_data()`) are kept from read-only jobs as well as write tools, so injected instructions in a web page can't read home state and send it out through a fetch.
+
+### Phase 4 (scheduler) notes (as built)
+
+- `schedules` table (SQLite) and `jeeves-core::schedule` / `scheduler`. Timing: five-field cron (croner), every N minutes, once, or daily sunrise/sunset ± offset from HA's `sun.sun`. Times are local (`TZ`; the Docker image has tzdata). `next_run_at` is stored as UTC and advanced *before* a run starts, so a crash never repeats a run.
+- The loop checks every 20 s. A run later than `late_grace_minutes` counts as missed: it runs once (`catch_up`, the default) or is skipped. Missed runs are never queued up. A run that is still going makes the next occurrence skip, so runs never overlap.
+- Failed runs (API errors, not refusals) retry after 2, 10 and 30 minutes, unless the regular run comes first. A failed one-shot is revived for its retries.
+- Each run is a normal job (`source = schedule`, `schedule_id`, conversation `schedule:<id>`). The last `history_runs` runs are replayed, so a digest can say what changed. The prompt says nobody is waiting and that confirmations wait on the dashboard (declined after `confirm_timeout_secs`).
+- Kinds: `research` runs read-only (web, no HA, no private data); `task` gets the full toolset. Scheduled runs can't create or change schedules, so there's no runaway self-scheduling.
+- Cost guards: `min_interval_minutes` (60) applies to cron and intervals, and there are at most `max_schedules` (20).
+- Restart: interrupted research jobs (from the last 24 h) are re-run once, linked by `retry_of`. Interrupted interactive jobs stay failed, because they may have acted halfway.
+- Tools: `schedule_create` (returns the next three runs so the model can check its cron), `schedule_list`, `schedule_update`, `schedule_delete`. Dashboard: a Schedules section with Pause, Resume, Run now and Delete; jobs link to their schedule. CLI: `jeeves schedules`.
+- "Research polish" beyond re-running interrupted jobs is not done yet: there's no task budget and reports aren't saved to Neutrino. Both wait for phase 5/8.
 
 ## 10. Open questions
 

@@ -1,6 +1,8 @@
 //! Built-in tools. Integrations (Home Assistant, Neutrino, notifications)
 //! arrive in later phases as their own modules or crates.
 
+pub mod schedule;
+
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -54,7 +56,13 @@ mod tests {
     #[tokio::test]
     async fn current_time_returns_json() {
         let out = CurrentTime
-            .call(json!({}), &ToolContext { job_id: "j".into() })
+            .call(
+                json!({}),
+                &ToolContext {
+                    job_id: "j".into(),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();

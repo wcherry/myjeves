@@ -24,6 +24,21 @@ pub struct Ask {
     pub conversation: String,
 }
 
+/// A job to start without routing.
+#[derive(Debug, Clone, Default)]
+pub struct Start {
+    pub prompt: String,
+    pub source: String,
+    pub conversation: String,
+    pub kind: JobKind,
+    pub title: String,
+    pub schedule_id: Option<String>,
+    pub retry_of: Option<String>,
+    /// History to replay as (turns, hours back); the chat settings when
+    /// `None`. Scheduled runs see their own earlier runs this way.
+    pub history: Option<(usize, u32)>,
+}
+
 /// A job that has been recorded and started.
 pub struct Dispatched {
     pub job_id: String,
@@ -62,44 +77,77 @@ impl Dispatcher {
     /// Routes the request and starts the job in the background. Fails only
     /// if the job can't be recorded (e.g. a role missing from the config).
     pub async fn dispatch(&self, ask: Ask, confirmer: Arc<dyn Confirmer>) -> Result<Dispatched> {
-        let history = self.history(&ask.conversation);
-        let route = self.router.route(&ask.prompt, &history).await;
         let chat = &self.config.chat;
-        let (role, read_only) = match route.kind {
+        let history = self.history(&ask.conversation, chat.history_turns, chat.history_hours);
+        let route = self.router.route(&ask.prompt, &history).await;
+        self.start_with_history(
+            Start {
+                prompt: route.prompt,
+                source: ask.source,
+                conversation: ask.conversation,
+                kind: route.kind,
+                title: route.title,
+                ..Default::default()
+            },
+            history,
+            confirmer,
+        )
+    }
+
+    /// Starts a job whose kind is already known (scheduled runs, restarts),
+    /// without asking the router.
+    pub fn start(&self, start: Start, confirmer: Arc<dyn Confirmer>) -> Result<Dispatched> {
+        let chat = &self.config.chat;
+        let (turns, hours) = start
+            .history
+            .unwrap_or((chat.history_turns, chat.history_hours));
+        let history = self.history(&start.conversation, turns, hours);
+        self.start_with_history(start, history, confirmer)
+    }
+
+    fn start_with_history(
+        &self,
+        start: Start,
+        history: Vec<Turn>,
+        confirmer: Arc<dyn Confirmer>,
+    ) -> Result<Dispatched> {
+        let chat = &self.config.chat;
+        let (role, read_only) = match start.kind {
             JobKind::Interactive => (chat.interactive_role.clone(), false),
             // Research reads untrusted web pages: no acting on them.
             JobKind::Research => (chat.research_role.clone(), true),
         };
         let job = self.agent.prepare(RunRequest {
             role,
-            prompt: route.prompt,
-            source: ask.source,
-            kind: route.kind,
-            conversation: Some(ask.conversation),
+            prompt: start.prompt,
+            source: start.source,
+            kind: start.kind,
+            conversation: Some(start.conversation),
             history,
             read_only,
+            schedule_id: start.schedule_id,
+            retry_of: start.retry_of,
         })?;
         let job_id = job.job_id.clone();
         let agent = self.agent.clone();
         let handle = tokio::spawn(async move { agent.execute(job, confirmer.as_ref()).await });
         Ok(Dispatched {
             job_id,
-            kind: route.kind,
-            title: route.title,
+            kind: start.kind,
+            title: start.title,
             handle,
         })
     }
 
     /// Recent finished exchanges in the conversation, oldest first.
-    fn history(&self, conversation: &str) -> Vec<Turn> {
-        let chat = &self.config.chat;
-        if chat.history_turns == 0 {
+    fn history(&self, conversation: &str, turns: usize, hours: u32) -> Vec<Turn> {
+        if turns == 0 {
             return Vec::new();
         }
-        let since = chrono::Utc::now() - chrono::Duration::hours(i64::from(chat.history_hours));
+        let since = chrono::Utc::now() - chrono::Duration::hours(i64::from(hours));
         match self
             .store
-            .conversation_jobs(conversation, &since.to_rfc3339(), chat.history_turns)
+            .conversation_jobs(conversation, &since.to_rfc3339(), turns)
         {
             Ok(jobs) => jobs
                 .into_iter()

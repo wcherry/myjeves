@@ -23,6 +23,7 @@ pub struct Config {
     pub chat: ChatConfig,
     pub web: WebConfig,
     pub home_assistant: HomeAssistantConfig,
+    pub scheduler: SchedulerConfig,
     /// Matrix channel for `jeeves serve`; absent means no Matrix.
     pub matrix: Option<MatrixConfig>,
 }
@@ -245,6 +246,35 @@ impl Default for ChatConfig {
             history_turns: 10,
             history_hours: 12,
             confirm_timeout_secs: 600,
+        }
+    }
+}
+
+/// Scheduled jobs (`jeeves serve` only).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SchedulerConfig {
+    pub enabled: bool,
+    /// Shortest gap between runs of one schedule (cost guard).
+    pub min_interval_minutes: u32,
+    pub max_schedules: usize,
+    /// A run later than this (the service was down) counts as missed.
+    pub late_grace_minutes: u32,
+    /// Retries of a failed run, after 2, 10 and 30 minutes.
+    pub max_retries: u32,
+    /// Earlier runs of the same schedule replayed as context.
+    pub history_runs: usize,
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_interval_minutes: 60,
+            max_schedules: 20,
+            late_grace_minutes: 15,
+            max_retries: 3,
+            history_runs: 2,
         }
     }
 }
