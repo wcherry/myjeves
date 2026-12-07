@@ -78,6 +78,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE llm_calls ADD COLUMN cost_usd REAL;
     "#,
     ),
+    (
+        "0003_job_conversation",
+        r#"
+    -- Conversation a job belongs to (e.g. "matrix:!room:server"), for history.
+    ALTER TABLE jobs ADD COLUMN conversation TEXT;
+    CREATE INDEX idx_jobs_conversation ON jobs (conversation, created_at);
+    "#,
+    ),
 ];
 
 /// Longest tool output kept in the audit log.
@@ -105,6 +113,7 @@ pub struct NewJob<'a> {
     pub source: &'a str,
     pub role: &'a str,
     pub prompt: &'a str,
+    pub conversation: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +123,7 @@ pub struct JobRow {
     pub source: String,
     pub role: String,
     pub prompt: String,
+    pub conversation: Option<String>,
     pub status: String,
     pub result: Option<String>,
     pub error: Option<String>,
@@ -234,9 +244,17 @@ impl Store {
 
     pub fn create_job(&self, job: &NewJob<'_>) -> Result<()> {
         self.conn().execute(
-            "INSERT INTO jobs (id, kind, source, role, prompt, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6)",
-            params![job.id, job.kind, job.source, job.role, job.prompt, now()],
+            "INSERT INTO jobs (id, kind, source, role, prompt, conversation, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
+            params![
+                job.id,
+                job.kind,
+                job.source,
+                job.role,
+                job.prompt,
+                job.conversation,
+                now()
+            ],
         )?;
         Ok(())
     }
@@ -259,7 +277,7 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, kind, source, role, prompt, status, result, error, created_at, finished_at
+                "SELECT id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at
                  FROM jobs WHERE id = ?1",
                 [id],
                 job_from_row,
@@ -270,11 +288,43 @@ impl Store {
     pub fn recent_jobs(&self, limit: usize) -> Result<Vec<JobRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, kind, source, role, prompt, status, result, error, created_at, finished_at
+            "SELECT id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at
              FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks jobs left `running` by a previous process as failed. Returns how
+    /// many there were.
+    pub fn fail_interrupted_jobs(&self) -> Result<usize> {
+        Ok(self.conn().execute(
+            "UPDATE jobs SET status = 'failed', error = 'interrupted: the service stopped while it ran',
+                             finished_at = ?1
+             WHERE status = 'running'",
+            [now()],
+        )?)
+    }
+
+    /// Finished jobs in a conversation since `since` (RFC 3339), oldest
+    /// first, at most `limit` of the most recent.
+    pub fn conversation_jobs(
+        &self,
+        conversation: &str,
+        since: &str,
+        limit: usize,
+    ) -> Result<Vec<JobRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at
+             FROM jobs
+             WHERE conversation = ?1 AND created_at >= ?2 AND status <> 'running' AND result IS NOT NULL
+             ORDER BY created_at DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![conversation, since, limit as i64], job_from_row)?;
+        let mut jobs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        jobs.reverse();
+        Ok(jobs)
     }
 
     pub fn append_message(&self, job_id: &str, seq: i64, message: &Message) -> Result<()> {
@@ -412,11 +462,12 @@ fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         source: r.get(2)?,
         role: r.get(3)?,
         prompt: r.get(4)?,
-        status: r.get(5)?,
-        result: r.get(6)?,
-        error: r.get(7)?,
-        created_at: r.get(8)?,
-        finished_at: r.get(9)?,
+        conversation: r.get(5)?,
+        status: r.get(6)?,
+        result: r.get(7)?,
+        error: r.get(8)?,
+        created_at: r.get(9)?,
+        finished_at: r.get(10)?,
     })
 }
 
@@ -434,6 +485,7 @@ mod tests {
                 source: "test",
                 role: "assistant",
                 prompt: "hi",
+                conversation: Some("room"),
             })
             .unwrap();
     }
@@ -487,6 +539,54 @@ mod tests {
             s.append_message("missing", 0, &Message::user_text("x"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn conversation_history_and_interrupted_jobs() {
+        let s = Store::open_in_memory().unwrap();
+        let mk = |id: &str, conv: &str| {
+            s.create_job(&NewJob {
+                id,
+                kind: "interactive",
+                source: "matrix",
+                role: "assistant",
+                prompt: id,
+                conversation: Some(conv),
+            })
+            .unwrap()
+        };
+        for id in ["a1", "a2", "a3", "a4"] {
+            mk(id, "room-a");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        mk("b1", "room-b");
+        s.finish_job("a1", "completed", Some("r1"), None).unwrap();
+        s.finish_job("a2", "failed", None, Some("boom")).unwrap();
+        s.finish_job("a3", "completed", Some("r3"), None).unwrap();
+        s.finish_job("b1", "completed", Some("rb"), None).unwrap();
+        // a4 is still running.
+
+        let since = "1970-01-01T00:00:00Z";
+        let ids = |jobs: Vec<JobRow>| jobs.into_iter().map(|j| j.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(s.conversation_jobs("room-a", since, 10).unwrap()),
+            ["a1", "a3"]
+        );
+        assert_eq!(
+            ids(s.conversation_jobs("room-a", since, 1).unwrap()),
+            ["a3"]
+        );
+        assert!(
+            s.conversation_jobs("room-a", "2999-01-01T00:00:00Z", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        assert_eq!(s.fail_interrupted_jobs().unwrap(), 1);
+        let a4 = s.job("a4").unwrap().unwrap();
+        assert_eq!(a4.status, "failed");
+        assert!(a4.error.unwrap().contains("interrupted"));
+        assert_eq!(s.fail_interrupted_jobs().unwrap(), 0);
     }
 
     #[test]

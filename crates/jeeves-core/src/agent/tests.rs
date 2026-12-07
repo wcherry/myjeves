@@ -143,6 +143,7 @@ fn ask(prompt: &str) -> RunRequest {
         role: "assistant".into(),
         prompt: prompt.into(),
         source: "test".into(),
+        ..Default::default()
     }
 }
 
@@ -581,4 +582,100 @@ async fn unpriced_model_has_no_cost() {
     assert_eq!(out.cost_usd, None);
     let totals = h.store.usage_totals(Some(&out.job_id), None).unwrap();
     assert_eq!(totals.unpriced_calls, 1);
+}
+
+#[tokio::test]
+async fn history_is_replayed_before_the_new_prompt() {
+    let h = harness(
+        vec![response(
+            "end_turn",
+            json!([{"type": "text", "text": "Day 4: a boat trip."}]),
+        )],
+        vec![],
+        Arc::new(DenyAll),
+    );
+    let out = h
+        .agent
+        .run(RunRequest {
+            history: vec![Turn {
+                user: "Plan 10 days in Malta".into(),
+                assistant: "Day 4: hiking in Gozo...".into(),
+            }],
+            conversation: Some("matrix:!room".into()),
+            ..ask("make day 4 less hiking")
+        })
+        .await
+        .unwrap();
+
+    let msgs = &h.llm.requests()[0].messages;
+    assert_eq!(msgs.len(), 3);
+    assert_eq!(text_of(&msgs[0].content), "Plan 10 days in Malta");
+    assert_eq!(msgs[1].role, Role::Assistant);
+    assert_eq!(text_of(&msgs[1].content), "Day 4: hiking in Gozo...");
+    assert!(text_of(&msgs[2].content).ends_with("make day 4 less hiking"));
+    // The full transcript is stored, history included.
+    assert_eq!(h.store.messages(&out.job_id).unwrap().len(), 4);
+    let job = h.store.job(&out.job_id).unwrap().unwrap();
+    assert_eq!(job.conversation.as_deref(), Some("matrix:!room"));
+    assert_eq!(job.kind, "interactive");
+}
+
+#[tokio::test]
+async fn read_only_jobs_see_and_run_only_read_tools() {
+    let read = CountingTool::new("lookup", ToolClass::Read);
+    let write = CountingTool::new("lights", ToolClass::ReversibleWrite);
+    let h = harness(
+        vec![
+            response(
+                "tool_use",
+                json!([
+                    {"type": "tool_use", "id": "t1", "name": "lookup", "input": {}},
+                    // Not offered, but a model could still name it.
+                    {"type": "tool_use", "id": "t2", "name": "lights", "input": {}}
+                ]),
+            ),
+            response("end_turn", json!([{"type": "text", "text": "done"}])),
+        ],
+        vec![read.clone(), write.clone()],
+        Arc::new(AllowAll),
+    );
+    h.agent
+        .run(RunRequest {
+            read_only: true,
+            kind: JobKind::Research,
+            ..ask("research")
+        })
+        .await
+        .unwrap();
+
+    let reqs = h.llm.requests();
+    let offered: Vec<_> = reqs[0]
+        .tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(offered.contains(&"lookup"));
+    assert!(!offered.contains(&"lights"));
+    assert_eq!(read.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(write.calls.load(Ordering::SeqCst), 0);
+    let results = &reqs[1].messages.last().unwrap().content;
+    assert_eq!(results[1]["is_error"], true);
+}
+
+#[tokio::test]
+async fn run_with_uses_the_given_confirmer() {
+    let tool = CountingTool::new("unlock", ToolClass::Sensitive);
+    let h = harness(
+        vec![
+            response(
+                "tool_use",
+                json!([{"type": "tool_use", "id": "t1", "name": "unlock", "input": {}}]),
+            ),
+            response("end_turn", json!([{"type": "text", "text": "Unlocked"}])),
+        ],
+        vec![tool.clone()],
+        Arc::new(DenyAll),
+    );
+    h.agent.run_with(ask("unlock"), &AllowAll).await.unwrap();
+    assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
 }

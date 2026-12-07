@@ -154,8 +154,8 @@ One chat or voice request goes through the router and then the agent loop with t
 
 | Phase | Deliverable | Depends on |
 |---|---|---|
-| 0 | Workspace skeleton, config, SQLite store, audit log, Messages API client + tool loop, `jeeves ask` CLI | — |
-| 1 | Matrix channel, router, interactive turns, policy gate + confirmations | Matrix homeserver |
+| 0 ✅ | Workspace skeleton, config, SQLite store, audit log, Messages API client + tool loop, `jeeves ask` CLI | — |
+| 1 ✅ | Matrix channel, router, interactive turns, policy gate + confirmations | Matrix homeserver |
 | 2 | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
 | 3 | Scheduler + research jobs (Malta), reports in the dashboard | — |
 | 4 | Neutrino calendar and tasks over CalDAV, reminders, plan + coach jobs (Hold'em) | neutrino#361 phases 1–2 |
@@ -163,6 +163,14 @@ One chat or voice request goes through the router and then the agent loop with t
 | 6 | Voice: Siri Shortcut + HA Assist fallthrough | Tailscale |
 | 7 | Dashboard polish, MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
 | Later | Mac agent (local model, macOS apps), email, event-driven HA rules | — |
+
+### Phase 1 notes (as built)
+
+- `matrix-sdk` 0.18: 0.19+ needs Rust 1.96. Bump after `rustup update`.
+- Research jobs run in-process (`tokio::spawn`). A restart marks unfinished jobs failed. Durable scheduling and resumption come with the phase 3 scheduler.
+- Conversation history is replayed as plain text (prompt and final answer) from the jobs table: the last 10 exchanges within 12 hours. Tool calls from earlier turns are not replayed, and the system prompt says so.
+- Messages that arrive while the service is down are skipped on purpose.
+- The bot's device is not cross-signed yet, so Element shows it as unverified. Messages still work.
 
 ## 10. Open questions
 

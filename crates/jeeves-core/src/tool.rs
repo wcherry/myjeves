@@ -60,8 +60,14 @@ impl ToolRegistry {
     /// Tool definitions for the request, sorted by name so the prefix stays
     /// byte-identical between requests (prompt caching).
     pub fn definitions(&self) -> Vec<Value> {
+        self.definitions_where(|_| true)
+    }
+
+    /// Definitions of the tools `keep` accepts, sorted by name.
+    pub fn definitions_where(&self, keep: impl Fn(&dyn Tool) -> bool) -> Vec<Value> {
         self.tools
             .values()
+            .filter(|t| keep(t.as_ref()))
             .map(|t| {
                 json!({
                     "name": t.name(),

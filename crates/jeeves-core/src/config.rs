@@ -20,6 +20,9 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub agent: AgentConfig,
     pub pricing: PricingConfig,
+    pub chat: ChatConfig,
+    /// Matrix channel for `jeeves serve`; absent means no Matrix.
+    pub matrix: Option<MatrixConfig>,
 }
 
 impl Config {
@@ -213,6 +216,75 @@ impl Default for AgentConfig {
     }
 }
 
+/// How chat channels (Matrix, later others) handle conversations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatConfig {
+    /// Role that classifies incoming messages.
+    pub router_role: String,
+    /// Role that answers interactive messages.
+    pub interactive_role: String,
+    /// Role that runs background research jobs.
+    pub research_role: String,
+    /// Earlier exchanges replayed as context for a new message.
+    pub history_turns: usize,
+    /// Only exchanges this recent are replayed.
+    pub history_hours: u32,
+    /// Unanswered confirmations are declined after this long.
+    pub confirm_timeout_secs: u64,
+}
+
+impl Default for ChatConfig {
+    fn default() -> Self {
+        Self {
+            router_role: "triage".into(),
+            interactive_role: "assistant".into(),
+            research_role: "research".into(),
+            history_turns: 10,
+            history_hours: 12,
+            confirm_timeout_secs: 600,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatrixConfig {
+    /// e.g. "https://matrix.example.org"
+    pub homeserver_url: String,
+    /// The bot account, e.g. "@jeeves:example.org"
+    pub user_id: String,
+    /// Only these accounts can talk to Jeeves; everyone else is ignored.
+    pub allowed_users: Vec<String>,
+    /// Environment variable with the bot's password (used for the first
+    /// login only; the session is saved and reused afterwards).
+    #[serde(default = "default_matrix_password_env")]
+    pub password_env: String,
+    /// Environment variable with the passphrase that encrypts the local
+    /// Matrix store (encryption keys). Optional but recommended.
+    #[serde(default = "default_matrix_passphrase_env")]
+    pub store_passphrase_env: String,
+    /// Session, encryption keys and sync state. Back this up: losing it
+    /// means a new device and unreadable old encrypted messages.
+    #[serde(default = "default_matrix_state_dir")]
+    pub state_dir: PathBuf,
+    #[serde(default = "default_matrix_device_name")]
+    pub device_name: String,
+}
+
+fn default_matrix_password_env() -> String {
+    "JEEVES_MATRIX_PASSWORD".into()
+}
+fn default_matrix_passphrase_env() -> String {
+    "JEEVES_MATRIX_STORE_PASSPHRASE".into()
+}
+fn default_matrix_state_dir() -> PathBuf {
+    PathBuf::from("data/matrix")
+}
+fn default_matrix_device_name() -> String {
+    "Jeeves".into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +339,24 @@ mod tests {
             loc.to_api_json(),
             json!({"type": "approximate", "city": "Austin", "country": "US"})
         );
+    }
+
+    #[test]
+    fn matrix_section_with_defaults() {
+        let c = Config::from_toml(
+            r#"
+            [matrix]
+            homeserver_url = "https://matrix.example.org"
+            user_id = "@jeeves:example.org"
+            allowed_users = ["@me:example.org"]
+            "#,
+        )
+        .unwrap();
+        let m = c.matrix.unwrap();
+        assert_eq!(m.password_env, "JEEVES_MATRIX_PASSWORD");
+        assert_eq!(m.state_dir, PathBuf::from("data/matrix"));
+        assert_eq!(c.chat.router_role, "triage");
+        assert!(Config::from_toml("[matrix]\nuser_id = \"x\"").is_err());
     }
 
     #[test]

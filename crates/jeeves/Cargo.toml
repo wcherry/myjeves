@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 jeeves-core.workspace = true
 jeeves-llm.workspace = true
+jeeves-matrix.workspace = true
 jeeves-tools.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

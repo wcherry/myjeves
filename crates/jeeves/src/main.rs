@@ -9,7 +9,8 @@ use chrono::Datelike;
 use clap::{Parser, Subcommand};
 use jeeves_core::store::UsageTotals;
 use jeeves_core::{
-    Agent, Config, ConfirmRequest, Confirmer, DenyAll, JobStatus, RunRequest, Store, ToolRegistry,
+    Agent, ChatService, Config, ConfirmRequest, Confirmer, DenyAll, JobStatus, Router, RunRequest,
+    Store, ToolRegistry,
 };
 use jeeves_llm::{ClaudeClient, ClientOptions};
 
@@ -54,6 +55,8 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Run the service: the Matrix channel, routing and background jobs
+    Serve,
     /// Print the effective configuration
     Config,
 }
@@ -109,6 +112,7 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Command::Ask { role, prompt } => ask(config, role, prompt.join(" ")).await,
+        Command::Serve => serve(config).await,
         Command::History { limit } => history(&config, limit),
         Command::Usage { days } => usage(&config, days),
         Command::Audit { job, limit } => audit(&config, job.as_deref(), limit),
@@ -123,7 +127,7 @@ fn open_store(config: &Config) -> Result<Store> {
     Store::open(&config.store.path)
 }
 
-async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
+fn claude_client(config: &Config) -> Result<ClaudeClient> {
     let key_var = &config.llm.api_key_env;
     let api_key = std::env::var(key_var)
         .ok()
@@ -131,18 +135,64 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
         .with_context(|| {
             format!("set {key_var} to your Anthropic API key (or change llm.api_key_env)")
         })?;
-
-    let client = ClaudeClient::new(
+    Ok(ClaudeClient::new(
         api_key,
         ClientOptions {
             base_url: config.llm.base_url.clone(),
             max_retries: config.llm.max_retries,
             timeout: Duration::from_secs(config.llm.timeout_secs),
         },
-    )?;
+    )?)
+}
 
+fn tool_registry() -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::new();
     jeeves_tools::register_builtin(&mut tools)?;
+    Ok(tools)
+}
+
+async fn serve(config: Config) -> Result<()> {
+    let matrix_config = config
+        .matrix
+        .clone()
+        .context("no [matrix] section in the config: nothing to serve (see jeeves.example.toml)")?;
+    let config = Arc::new(config);
+    let llm: Arc<dyn jeeves_llm::LlmBackend> = Arc::new(claude_client(&config)?);
+    let store = Arc::new(open_store(&config)?);
+    let interrupted = store.fail_interrupted_jobs()?;
+    if interrupted > 0 {
+        tracing::warn!(
+            count = interrupted,
+            "marked jobs interrupted by the last shutdown as failed"
+        );
+    }
+
+    // Chat turns bring their own confirmer; anything else is never confirmed.
+    let agent = Arc::new(Agent::new(
+        llm.clone(),
+        Arc::new(tool_registry()?),
+        store.clone(),
+        config.clone(),
+        Arc::new(DenyAll),
+    ));
+    let router = Router::new(llm, store.clone(), config.clone());
+
+    let channel = jeeves_matrix::MatrixChannel::connect(&matrix_config).await?;
+    let chat = ChatService::new(agent, router, store, config.clone(), channel.sink());
+    eprintln!("jeeves: serving Matrix as {}", matrix_config.user_id);
+
+    tokio::select! {
+        result = channel.run(chat) => result,
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("jeeves: shutting down");
+            Ok(())
+        }
+    }
+}
+
+async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
+    let client = claude_client(&config)?;
+    let tools = tool_registry()?;
 
     let confirmer: Arc<dyn Confirmer> = if std::io::stdin().is_terminal() {
         Arc::new(TerminalConfirmer)
@@ -163,6 +213,7 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
             role,
             prompt,
             source: "cli".into(),
+            ..Default::default()
         })
         .await?;
     println!("{}", out.text.trim());
