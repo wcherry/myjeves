@@ -77,6 +77,11 @@ impl Confirmer for TerminalConfirmer {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // A project .env (searched from the current directory upwards) takes
+    // precedence over the shell environment, so a stale key exported in a
+    // shell profile can't shadow the one meant for Jeeves.
+    let dotenv = dotenvy::dotenv_override();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -84,6 +89,12 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+
+    match dotenv {
+        Ok(path) => tracing::debug!(path = %path.display(), "loaded .env"),
+        Err(e) if e.not_found() => {}
+        Err(e) => anyhow::bail!("failed to read .env: {e}"),
+    }
 
     let cli = Cli::parse();
     let config = Config::load(cli.config.as_deref())?;

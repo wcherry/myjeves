@@ -21,7 +21,8 @@ What exists so far:
 ## Usage
 
 ```sh
-export ANTHROPIC_API_KEY=...            # or set llm.api_key_env to another variable
+cp .env.example .env                    # then set ANTHROPIC_API_KEY in .env (git-ignored;
+                                        # overrides the shell environment)
 cp jeeves.example.toml jeeves.toml      # optional; defaults work without it
 
 cargo run -- ask "What should I pack for 10 days in Malta in April?"
