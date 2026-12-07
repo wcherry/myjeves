@@ -89,6 +89,12 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// A cross-site POST would carry an Origin that isn't this host. SameSite
 /// cookies already stop it; this is a second line of defence.
 fn origin_ok(headers: &HeaderMap) -> bool {
+    // Set by the browser itself; pages can't forge it.
+    match headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        Some("same-origin") => return true,
+        Some("cross-site" | "same-site") => return false,
+        _ => {}
+    }
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
@@ -205,5 +211,15 @@ mod tests {
         assert!(!origin_ok(&h));
         h.insert(header::ORIGIN, HeaderValue::from_static("null"));
         assert!(!origin_ok(&h));
+        // Chrome under a strict referrer policy: Origin null, but Fetch
+        // Metadata says same-origin.
+        h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(origin_ok(&h));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://jeeves.lan:8080"),
+        );
+        h.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!origin_ok(&h), "Fetch Metadata wins over a matching Origin");
     }
 }
