@@ -4,7 +4,7 @@ A self-hosted personal assistant: background research, scheduling, Home Assistan
 
 See [docs/architecture.md](docs/architecture.md) for the design and the phased plan.
 
-## Status: phase 1
+## Status: phase 1 done; next is the MVP (query + dashboard)
 
 What exists so far:
 
@@ -17,7 +17,7 @@ What exists so far:
   - Agent loop: manual tool loop that handles `pause_turn`, refusals and truncation; read-only toolsets for research jobs
   - Router: a Haiku call that decides between answering now and a background research job
   - Chat service: conversation history, background jobs, and confirmations by reaction or yes/no reply, independent of the channel
-- **`jeeves-matrix`**: the Matrix channel (`matrix-sdk`, end-to-end encryption supported).
+- **`jeeves-matrix`**: an optional Matrix channel (`matrix-sdk`, end-to-end encryption supported). Not part of the MVP.
 - **`jeeves-tools`**: built-in tools (`current_time` for now). Anthropic's web search and fetch run server-side.
 - **`jeeves`**: the CLI and `jeeves serve`.
 
@@ -38,7 +38,9 @@ cargo run -- config                     # effective configuration
 
 Tool calls that need confirmation are asked on the terminal. When stdin isn't a terminal, they are declined.
 
-### Matrix
+### Matrix (optional, not part of the MVP)
+
+The MVP is the CLI plus a web dashboard (next phase). The Matrix channel works but isn't deployed; push notifications will come with a Jeeves mobile app instead. To try Matrix anyway:
 
 1. Create a bot account on your homeserver (e.g. `@jeeves:example.org`).
 2. Add a `[matrix]` section to `jeeves.toml` (see `jeeves.example.toml`) with your own account in `allowed_users`.

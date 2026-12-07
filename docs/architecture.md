@@ -1,8 +1,8 @@
 # myjeves: Architecture & v1 Plan
 
-_Status: draft for review, 2026-12-06_
+_Status: draft for review, 2026-12-06; re-scoped 2026-12-07 (MVP = query + dashboard; push moves to a Jeeves mobile app later)_
 
-A self-hosted personal assistant that automates common tasks, runs research in the background, controls the home through Home Assistant, and keeps calendar, tasks and reminders in Neutrino. You talk to it through Matrix, a web dashboard, Claude Code (MCP), and voice (HA Assist and Siri).
+A self-hosted personal assistant that automates common tasks, runs research in the background, controls the home through Home Assistant, and keeps calendar, tasks and reminders in Neutrino. The MVP is two ways in: ask it something (dashboard, CLI or HTTP API) and see what it did on a dashboard page. Anything that reaches out to you (push notifications, confirmations away from the dashboard, alerts) comes later with a Jeeves mobile app. Voice (HA Assist and Siri) and Claude Code (MCP) follow after the MVP.
 
 ## 1. Decisions so far
 
@@ -10,13 +10,13 @@ A self-hosted personal assistant that automates common tasks, runs research in t
 |---|---|
 | Hosting | Always-on core on the existing home server (CPU only, Docker). The Mac agent is **deferred**. |
 | Language | Rust (one workspace, one binary + CLI) |
-| Chat | Matrix (behind a pluggable `Channel` trait) |
-| Other interfaces | Web dashboard, MCP server for Claude Code, voice through HA Assist and Siri Shortcuts |
+| Chat / push | **None in the MVP.** Push notifications and confirmations away from the dashboard come with Jeeves's own mobile app (later phase). The Matrix adapter built in phase 1 stays in the repo as an optional channel but isn't deployed; no Matrix server is needed. |
+| Interfaces | **MVP:** web dashboard (ask box, jobs, reports, confirmations, cost, audit) and `POST /api/ask`, plus the CLI. **Later:** voice through HA Assist and Siri Shortcuts, MCP server for Claude Code, mobile app. |
 | LLM | Claude via the Messages API, raw HTTP (`reqwest`), since there's no official Rust SDK. The provider trait leaves room for a local model later. |
 | Calendar / tasks / storage | Neutrino. Calendar and tasks over **CalDAV**, files over REST, both with **scoped personal access tokens** ([neutrino#361](https://github.com/wcherry/neutrino/issues/361)) |
 | Home | Home Assistant over REST and WebSocket |
 | Autonomy | Mostly autonomous. Everything is logged; it asks only before destructive or external-facing actions (§6). |
-| Notifications | Matrix, Neutrino reminders (shown in Apple Reminders and Calendar), HA (Companion app push and TTS announce) |
+| Notifications | **Deferred** to the mobile-app phase. Until then, results wait on the dashboard. (Neutrino reminders for plans, shown in Apple Reminders, arrive with the Neutrino phase.) |
 
 ### Consequence of deferring the Mac agent: triage model
 
@@ -34,8 +34,8 @@ All three are config values, not code.
 
 ```
              ┌──────────── interfaces ────────────┐
- Matrix ─────┤ matrix-rust-sdk bot (E2EE room)     │
- Dashboard ──┤ Axum web UI + JSON API              │
+ Dashboard ──┤ Axum web UI + JSON API   (MVP)     │
+ Mobile app ─┤ push + confirmations     (later)   │
  Claude Code ┤ MCP server (stdio / streamable HTTP)│
  HA Assist ──┤ conversation endpoint               │
  Siri ───────┤ POST /api/ask (Shortcut, token)     │
@@ -68,7 +68,7 @@ crates/
   jeeves-tools     tool trait + registry; ha, neutrino, notify, schedule, memory
   jeeves-neutrino  CalDAV client + Neutrino REST (PAT); later the Drive E2EE port
   jeeves-ha        Home Assistant REST + WebSocket (events, entity registry cache)
-  jeeves-matrix    Matrix channel (matrix-rust-sdk)
+  jeeves-matrix    optional Matrix channel (built in phase 1, not deployed)
   jeeves-web       Axum: dashboard, /api/ask, HA conversation endpoint, MCP
   jeeves           binary: config, wiring, `jeeves serve` / `jeeves ask` CLI
 ```
@@ -79,21 +79,21 @@ crates/
 One chat or voice request goes through the router and then the agent loop with the assistant model, and the reply goes back on the channel it came in on. Example: "run my bedtime routine."
 
 ### 3.2 Research job: *"Write a summary of visiting Malta: what should we do over a 10-day vacation?"*
-- Runs in the background, so the chat immediately replies "On it, I'll send the report when done."
+- Runs in the background: the ask returns at once ("started"), and the job shows as running on the dashboard.
 - Opus 5.5 with Anthropic's server-side `web_search_20260318` + `web_fetch_20260318`, so there's no search API to host. The job has a task budget so it paces itself.
-- Output: a Markdown report (itinerary by day, cost notes, sources). It's saved to the **Neutrino "Assistant" folder** (once #361 phase 3 lands; until then, kept in the dashboard), and a summary with a link is sent over Matrix.
-- Follow-ups ("make day 4 less hiking") continue the same job thread.
+- Output: a Markdown report (itinerary by day, cost notes, sources). It's saved to the **Neutrino "Assistant" folder** (once #361 phase 3 lands; until then, kept in the dashboard), and it appears on the dashboard. (A push with a link comes with the mobile app.)
+- Follow-ups ("make day 4 less hiking") continue the same conversation.
 
-### 3.3 Watcher: *"Tell me when Malcolm Gladwell has new posts, books, or is speaking near me."*
+### 3.3 Watcher (needs push: mobile-app phase): *"Tell me when Malcolm Gladwell has new posts, books, or is speaking near me."*
 - A **standing job** with a schedule (e.g., every 12h) and its own state: the list of items already seen.
 - Each run: search and fetch the relevant sources (his site, podcast feed, publisher page, event listings), filtered by **home location** from config (`web_search.user_location`). Haiku extracts the items and diffs them against what's already been seen. Only new items reach the assistant model, which writes the notification.
 - Prefers structured sources (RSS/Atom, iCal) where they exist; falls back to search.
 - Can be listed, paused and deleted from chat or the dashboard ("what are you watching for me?").
 
-### 3.4 Plan + coach: *"Teach me Texas Hold'em: a learning plan with daily reminders."*
+### 3.4 Plan + coach (coach check-ins need push: mobile-app phase): *"Teach me Texas Hold'em: a learning plan with daily reminders."*
 - A research job produces the plan: weekly modules with daily exercises.
 - The plan is written to **Neutrino as a task list** ("Hold'em plan"), one dated task per day with a reminder (VTODO with VALARM over CalDAV). Reminders then show up natively on your phone through Apple Reminders.
-- A daily **coach job** sends today's exercise on Matrix and reads replies like "done", "too easy" or "skip". It adjusts the rest of the plan (rewrites future tasks) and logs progress.
+- A daily **coach job** sends today's exercise through the app and reads replies like "done", "too easy" or "skip". It adjusts the rest of the plan (rewrites future tasks) and logs progress.
 
 ### 3.5 Home Assistant control
 - *"Run my bedtime routine"*: the router resolves it against a cached index of HA scripts, scenes and entities (names, aliases, areas) and calls `script.turn_on`. Unmatched or ambiguous requests get a clarifying question.
@@ -111,7 +111,7 @@ One chat or voice request goes through the router and then the agent loop with t
 
 | Interface | v1 approach |
 |---|---|
-| Matrix | Bot account on your homeserver, in one E2EE DM room. Supports threads per job, and reactions ✅/❌ for confirmations. |
+| Mobile app (later) | Jeeves's own app: push notifications (job done, watcher hits, coach), confirmations away from the dashboard, quick asks. Matrix remains possible as an optional channel. |
 | Dashboard | Axum serving a small UI: jobs (running, scheduled, history), watchers, reports, audit log, pending confirmations, settings. Reachable on the LAN or Tailscale only. |
 | Claude Code | MCP server exposing `ask`, `create_job`, `list_jobs`, `get_report`, `ha_state`. |
 | HA Assist | HA keeps fast local intents (lights on/off). Everything else falls through to myjeves via a conversation endpoint. The exact HA integration path is decided in phase 5 (custom conversation agent vs. a webhook-backed intent). |
@@ -134,7 +134,7 @@ One chat or voice request goes through the router and then the agent loop with t
 - Acting on research ("book this", "add these to my calendar") is a separate step, taken by an interactive job in response to *your* message.
 - Tool results are wrapped as data, never as instructions.
 
-**Credentials.** Neutrino PAT (scoped), HA long-lived token (full access, so the policy gate is the guard), Matrix bot token, Anthropic key. All stored in a secrets file / Docker secrets, never in the DB or logs.
+**Credentials.** Neutrino PAT (scoped), HA long-lived token (full access, so the policy gate is the guard), dashboard login secret, Anthropic key. All stored in a secrets file / Docker secrets, never in the DB or logs.
 
 ## 7. Claude API usage notes
 
@@ -147,35 +147,38 @@ One chat or voice request goes through the router and then the agent loop with t
 ## 8. Deployment
 
 - `docker compose` on the home server: the `jeeves` container + a volume (SQLite, reports, config).
-- Prerequisites: a Matrix homeserver, HA reachable on the LAN, Neutrino with PATs (#361), and Tailscale for Siri and remote dashboard access.
+- Prerequisites: HA reachable on the LAN, Neutrino with PATs (#361), and Tailscale for Siri and remote dashboard access.
 - Backups: SQLite `.backup` + config, nightly.
 
 ## 9. Phased plan
 
 | Phase | Deliverable | Depends on |
 |---|---|---|
-| 0 ✅ | Workspace skeleton, config, SQLite store, audit log, Messages API client + tool loop, `jeeves ask` CLI | — |
-| 1 ✅ | Matrix channel, router, interactive turns, policy gate + confirmations | Matrix homeserver |
-| 2 | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
-| 3 | Scheduler + research jobs (Malta), reports in the dashboard | — |
-| 4 | Neutrino calendar and tasks over CalDAV, reminders, plan + coach jobs (Hold'em) | neutrino#361 phases 1–2 |
-| 5 | Watchers (Gladwell), batch runs | — |
-| 6 | Voice: Siri Shortcut + HA Assist fallthrough | Tailscale |
-| 7 | Dashboard polish, MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
-| Later | Mac agent (local model, macOS apps), email, event-driven HA rules | — |
+| 0 ✅ | Workspace skeleton, config, SQLite store, audit log, Messages API client + tool loop, `jeeves ask` CLI, cost tracking | — |
+| 1 ✅ | Router, chat service (history, background research jobs with read-only tools, confirmations), Matrix adapter (optional, not deployed) | — |
+| **2: MVP** | **Query + dashboard.** `jeeves serve` runs an Axum server on the LAN/tailnet with a login. One page: ask box (interactive answers inline; research runs in the background and lands in the job list), job list and detail with rendered Markdown reports, confirm/decline prompts for pending actions, usage and cost, audit log. `POST /api/ask` JSON API. Docker image + compose. | — |
+| 3 | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
+| 4 | Scheduler (durable, resumable jobs) + research polish | — |
+| 5 | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
+| 6 | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
+| 7 | Mobile app: push, confirmations on the go; then watchers (Gladwell) and coach check-ins, which depend on push | — |
+| 8 | MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
+| Later | Mac agent (local model, macOS apps), email, event-driven HA rules, Matrix as an optional channel | — |
 
 ### Phase 1 notes (as built)
 
 - `matrix-sdk` 0.18: 0.19+ needs Rust 1.96. Bump after `rustup update`.
-- Research jobs run in-process (`tokio::spawn`). A restart marks unfinished jobs failed. Durable scheduling and resumption come with the phase 3 scheduler.
+- Research jobs run in-process (`tokio::spawn`). A restart marks unfinished jobs failed. Durable scheduling and resumption come with the phase 4 scheduler.
 - Conversation history is replayed as plain text (prompt and final answer) from the jobs table: the last 10 exchanges within 12 hours. Tool calls from earlier turns are not replayed, and the system prompt says so.
 - Messages that arrive while the service is down are skipped on purpose.
 - The bot's device is not cross-signed yet, so Element shows it as unverified. Messages still work.
+- Re-scoped afterwards: Matrix is not deployed. The chat service (routing, history, background jobs, confirmations) is channel-independent and is what the dashboard builds on.
 
 ## 10. Open questions
 
-1. **Matrix homeserver.** Do you already run one? If not: Conduwuit/Tuwunel (lightweight, Rust) or Synapse?
+1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.
 2. **Phase-4 interim.** Until #361 lands, should myjeves use a Neutrino **app password** for CalDAV, or wait for PATs?
 3. **Home location** for "near me": city/radius to put in config.
-4. **Quiet hours.** When may it notify you (Matrix vs. HA announce)?
+4. **Quiet hours.** When may it notify you? (Mobile-app phase.)
 5. **Monthly API budget** cap. Jobs pause and ask when it's reached.
+6. **Dashboard access.** LAN only, or also over Tailscale? One shared login (password or token) is the plan.
