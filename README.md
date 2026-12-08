@@ -28,11 +28,15 @@ What exists so far:
 
 ## Run it on the home server (Docker)
 
+The image is published to `ghcr.io/wcherry/myjeves` by GitHub Actions on every push to `main` (tests first; tags `latest`, `main`, `sha-…` and a version like `0.6.12`). [`compose.yaml`](compose.yaml) runs it together with local Whisper (speech to text) and Piper (text to speech) for Home Assistant Assist.
+
 ```sh
 cp .env.example .env                  # set ANTHROPIC_API_KEY and JEEVES_WEB_PASSWORD (12+ characters)
 cp jeeves.example.toml jeeves.toml    # required: mounted into the container
-docker compose up -d --build          # first build takes a while on a low-power CPU
+docker compose pull && docker compose up -d
 ```
+
+Update later with the same `docker compose pull && docker compose up -d`. The first start of Whisper and Piper downloads their models.
 
 Open `http://<server>:8080` on the LAN, or `http://<server's Tailscale name>:8080` from anywhere on your tailnet (Tailscale encrypts that traffic). On the LAN the password travels over plain HTTP; for HTTPS on the tailnet add `tailscale serve --bg http://127.0.0.1:8080`. Data (the SQLite database) lives in the `jeeves-data` volume.
 
@@ -93,7 +97,7 @@ Create a Shortcut named "Ask Jeeves":
 
 Home Assistant still handles "turn off the den light" itself, instantly. Anything it doesn't understand ("what's on my calendar tomorrow?", "how long until the print is done?") goes to Jeeves, which answers in short spoken sentences. If Jeeves needs your OK, it asks "… Allow it?" and the assistant keeps listening for yes or no. Assist requests share one Jeeves history (`api:assist`), so follow-ups work.
 
-To talk to Assist (not just type), Home Assistant needs speech-to-text and text-to-speech. HA Container has no add-ons, so run local Whisper and Piper with [`ha/voice/compose.yaml`](ha/voice/compose.yaml) on the Home Assistant host (`docker compose up -d`; the first start downloads the models). Then add the **Wyoming Protocol** integration twice (host's IP, ports 10300 and 10200) and pick faster-whisper and piper as the assistant's speech-to-text and text-to-speech. `base-int8` is a good fit for a small CPU; use `tiny-int8` if replies feel slow, or `small-int8` if it mishears you.
+To talk to Assist (not just type), Home Assistant needs speech to text and text to speech. HA Container has no add-ons; `compose.yaml` runs Whisper and Piper for it. Add the **Wyoming Protocol** integration twice (the server's IP, ports 10300 and 10200) and pick faster-whisper and piper as the assistant's speech to text and text to speech. Whisper uses `base-int8`; set `WHISPER_MODEL=tiny-int8` in `.env` if replies feel slow, or `small-int8` if it mishears you.
 
 Tests (Python 3.14): `pip install pytest-homeassistant-custom-component==0.13.373 hassil home-assistant-intents gazetteer-matcher`, then `cd ha && pytest`.
 

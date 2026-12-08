@@ -1,0 +1,93 @@
+name: Build and Publish Image
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Major and minor of the image version; the patch is the run number offset by
+  # BASE_NUMBER, so every published image gets its own version without anything
+  # being committed back. Bump both by hand for a new minor: BASE_NUMBER is the
+  # run number of the last build on the previous minor.
+  BASE_VERSION: "0.6"
+  BASE_NUMBER: 0
+
+jobs:
+  test:
+    name: Rust (fmt, clippy, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  build-and-push:
+    needs: test
+    # Pull requests only run the tests; images come from main.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version
+        id: version
+        run: echo "version=${BASE_VERSION}.$(( GITHUB_RUN_NUMBER - BASE_NUMBER ))" >> "$GITHUB_OUTPUT"
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/myjeves
+          tags: |
+            type=ref,event=branch
+            type=sha
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # GHCR keeps every image forever; keep the 5 newest builds (each with its
+  # tags and untagged child manifests) and delete the rest.
+  cleanup:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete all but the 5 newest images
+        uses: dataaxiom/ghcr-cleanup-action@v1.3.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          owner: ${{ github.repository_owner }}
+          package: myjeves
+          keep-n-tagged: 5
+          delete-untagged: true
+          delete-ghost-images: true
+          delete-partial-images: true
+          validate: true

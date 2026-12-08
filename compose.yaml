@@ -1,12 +1,13 @@
-# Jeeves on the home server.
-#   cp .env.example .env               # ANTHROPIC_API_KEY, JEEVES_WEB_PASSWORD
+# Jeeves on the home server, with local speech for Home Assistant Assist.
+#   cp .env.example .env               # ANTHROPIC_API_KEY, JEEVES_WEB_PASSWORD, ...
 #   cp jeeves.example.toml jeeves.toml  # required: it is mounted into the container
-#   docker compose up -d --build
+#   docker compose pull && docker compose up -d
+# The image is built by GitHub Actions on every push to main. To run a local
+# build instead: docker build -t ghcr.io/wcherry/myjeves:latest .
 # Dashboard: http://<server>:8080 on the LAN, or the server's Tailscale name.
 services:
   jeeves:
-    build: .
-    image: jeeves:latest
+    image: ghcr.io/wcherry/myjeves:latest
     container_name: jeeves
     restart: unless-stopped
     env_file: .env
@@ -21,5 +22,31 @@ services:
       - ./jeeves.toml:/app/jeeves.toml:ro
       - jeeves-data:/app/data
 
+  # Speech to text for Assist (Wyoming protocol). In HA: Add integration →
+  # Wyoming Protocol, host = this server, port 10300. tiny-int8 is faster,
+  # small-int8 hears better.
+  whisper:
+    image: rhasspy/wyoming-whisper
+    container_name: whisper
+    restart: unless-stopped
+    command: --model ${WHISPER_MODEL:-base-int8} --language en
+    ports:
+      - "10300:10300"
+    volumes:
+      - whisper-data:/data
+
+  # Text to speech for Assist. In HA: Wyoming Protocol, port 10200.
+  piper:
+    image: rhasspy/wyoming-piper
+    container_name: piper
+    restart: unless-stopped
+    command: --voice ${PIPER_VOICE:-en_US-lessac-medium}
+    ports:
+      - "10200:10200"
+    volumes:
+      - piper-data:/data
+
 volumes:
   jeeves-data:
+  whisper-data:
+  piper-data:
