@@ -31,6 +31,9 @@ How you work:
 - A <context> block at the start of a user message holds facts supplied by the service, such as the current time.
 - Earlier exchanges in a conversation are shown as their final text only; the tool calls made during them are not shown. Do not conclude from their absence that no tools were used.";
 
+/// Job source for requests that will be spoken aloud (HA Assist, Siri).
+pub const VOICE_SOURCE: &str = "voice";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JobKind {
     /// A reply to one message, while the user waits.
@@ -324,8 +327,14 @@ impl Agent {
         }
 
         let now = chrono::Local::now();
+        let reply_style = if run.request.source == VOICE_SOURCE {
+            "\nReply channel: spoken aloud by a voice assistant. Answer in one to three short \
+             sentences of plain speech: no Markdown, lists, tables, links or emoji."
+        } else {
+            ""
+        };
         let first = Message::user_text(format!(
-            "<context>\nCurrent time: {}\n</context>\n\n{}",
+            "<context>\nCurrent time: {}{reply_style}\n</context>\n\n{}",
             now.format("%A %Y-%m-%d %H:%M (UTC%:z)"),
             run.request.prompt,
         ));

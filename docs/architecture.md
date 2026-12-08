@@ -114,7 +114,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | Mobile app (later) | Jeeves's own app: push notifications (job done, watcher hits, coach), confirmations away from the dashboard, quick asks. Matrix remains possible as an optional channel. |
 | Dashboard | Axum serving a small UI: jobs (running, scheduled, history), watchers, reports, audit log, pending confirmations, settings. Reachable on the LAN or Tailscale only. |
 | Claude Code | MCP server exposing `ask`, `create_job`, `list_jobs`, `get_report`, `ha_state`. |
-| HA Assist | HA keeps fast local intents (lights on/off). Everything else falls through to myjeves via a conversation endpoint. The exact HA integration path is decided in phase 5 (custom conversation agent vs. a webhook-backed intent). |
+| HA Assist | HA keeps fast local intents (lights on/off). Everything else falls through to myjeves via a conversation endpoint. Built as a custom conversation agent (phase 6). |
 | Siri | Shortcut "Ask Jeeves": dictate, `POST /api/ask` with a device token, speak the response. Long jobs answer "started; I'll message you." The phone needs to reach the server (Tailscale). |
 
 ## 6. Autonomy & safety policy
@@ -160,7 +160,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 3 ✅ | HA: entity index, scripts and scenes, device control, creating `jeeves_` automations | HA token |
 | 4 ✅ | Scheduler (durable, resumable jobs) + research polish | — |
 | 5 ✅ | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
-| 6 | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
+| 6 ✅ | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
 | 7 | Mobile app: push, confirmations on the go; then watchers (Gladwell) and coach check-ins, which depend on push | — |
 | 8 | MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
 | Later | Mac agent (local model, macOS apps), email, event-driven HA rules, Matrix as an optional channel | — |
@@ -218,6 +218,14 @@ One chat or voice request goes through the router and then the agent loop with t
 
 - Dashboard → API tokens: named, random `jvs_…` tokens, stored as SHA-256 hashes, shown once, revocable, with last-used times. They authenticate `/api/…` only (no pages), so a phone Shortcut never holds the dashboard password.
 - `/api/ask` and `POST /api/confirmations/{id}` share one reply shape. The server watches the job until it finishes, asks for a confirmation (`needs_confirmation`, with a speakable summary built from the tool name and its simple arguments), or `web.api_wait_secs` passes (`running`). A voice client can thus ask, read the question out, and answer it in one flow.
+
+### Phase 6 (voice) notes (as built)
+
+- **HA Assist: a custom conversation agent**, not a webhook intent (the open question in §3.6). `ha/custom_components/jeeves` registers `conversation.jeeves`; the pipeline's "Prefer handling commands locally" gives the fallthrough: HA's local intents first, Jeeves for the rest. No sentence prefix is needed.
+- The agent calls `/api/ask` with an API token, `"voice": true` and conversation `assist`. Voice jobs (source `voice`) get a `<context>` line asking for one to three plain spoken sentences; the system prompt stays byte-stable for caching.
+- Confirmations by voice: `needs_confirmation` replies end in "Allow it?", and HA keeps a conversation open after a question. The agent remembers the pending confirmation per HA conversation id and maps the next utterance to yes, no, or "please say yes or no".
+- Tested against HA 2026.10.2 with `pytest-homeassistant-custom-component` (mocked Jeeves HTTP).
+- Siri: the Shortcut in the README, with `"voice": true`. Away from home both need Tailscale (or the home server's Tailscale address).
 
 ## 10. Open questions
 

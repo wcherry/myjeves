@@ -699,3 +699,28 @@ async fn run_with_uses_the_given_confirmer() {
     h.agent.run_with(ask("unlock"), &AllowAll).await.unwrap();
     assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn voice_requests_ask_for_plain_speech() {
+    let h = harness(
+        vec![
+            response("end_turn", json!([{"type": "text", "text": "a"}])),
+            response("end_turn", json!([{"type": "text", "text": "b"}])),
+        ],
+        vec![],
+        Arc::new(DenyAll),
+    );
+    h.agent.run(ask("hello")).await.unwrap();
+    let mut voice = ask("hello");
+    voice.source = crate::VOICE_SOURCE.into();
+    h.agent.run(voice).await.unwrap();
+    let first_text = |i: usize| {
+        h.llm.requests()[i].messages[0].content[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(!first_text(0).contains("spoken aloud"));
+    assert!(first_text(1).contains("Reply channel: spoken aloud"));
+    assert!(first_text(1).ends_with("</context>\n\nhello"));
+}

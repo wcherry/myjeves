@@ -4,7 +4,7 @@ A self-hosted personal assistant: background research, scheduling, Home Assistan
 
 See [docs/architecture.md](docs/architecture.md) for the design and the phased plan.
 
-## Status: phase 5 (Neutrino calendar, tasks and reminders)
+## Status: phase 6 (voice: HA Assist and Siri)
 
 What exists so far:
 
@@ -23,6 +23,7 @@ What exists so far:
 - **`jeeves-web`**: the dashboard and HTTP API. Server-rendered pages with no JavaScript and a strict Content-Security-Policy; model output is rendered as sanitised Markdown.
 - **`jeeves-matrix`**: an optional Matrix channel (`matrix-sdk`, end-to-end encryption supported). Not part of the MVP.
 - **`jeeves-tools`**: built-in tools (`current_time` for now). Anthropic's web search and fetch run server-side.
+- **`ha/custom_components/jeeves`**: a Home Assistant integration (Python) that makes Jeeves an Assist conversation agent. Assist keeps its fast local commands and hands everything else to Jeeves.
 - **`jeeves`**: the CLI and `jeeves serve` (dashboard + API; Matrix with `--features matrix`).
 
 ## Run it on the home server (Docker)
@@ -74,7 +75,7 @@ If Jeeves needs your OK, the answer is `"status": "needs_confirmation"` with `"t
 Create a Shortcut named "Ask Jeeves":
 
 1. **Dictate Text**.
-2. **Get Contents of URL**: `http://<server>:8080/api/ask`, method POST, header `Authorization` = `Bearer <token>`, JSON body with `prompt` = Dictated Text.
+2. **Get Contents of URL**: `http://<server>:8080/api/ask`, method POST, header `Authorization` = `Bearer <token>`, JSON body with `prompt` = Dictated Text and `voice` = true (Boolean; asks for short spoken answers without Markdown).
 3. **Get Dictionary Value** `status`; **If** it is `needs_confirmation`:
    - **Speak Text** with the `text` value, then **Choose from Menu** with "Yes" and "No".
    - Under Yes: **Get Contents of URL** `http://<server>:8080/api/confirmations/<confirmation.id>`, POST, the same header, JSON body `allow` = true (Boolean). Under No: the same with false.
@@ -82,6 +83,17 @@ Create a Shortcut named "Ask Jeeves":
 4. **Speak Text** with the `text` value.
 
 "Hey Siri, Ask Jeeves" then runs it. Away from home, use the server's Tailscale address.
+
+### Home Assistant Assist
+
+1. Copy `ha/custom_components/jeeves` into Home Assistant's `config/custom_components/` and restart Home Assistant.
+2. On the Jeeves dashboard, create an API token (e.g. "Home Assistant").
+3. In Home Assistant: Settings → Devices & services → Add integration → **Jeeves**. Enter the Jeeves URL as Home Assistant reaches it (e.g. `http://10.0.0.48:8080`) and the token.
+4. Settings → Voice assistants → your assistant: set **Conversation agent** to Jeeves and turn on **Prefer handling commands locally**.
+
+Home Assistant still handles "turn off the den light" itself, instantly. Anything it doesn't understand ("what's on my calendar tomorrow?", "how long until the print is done?") goes to Jeeves, which answers in short spoken sentences. If Jeeves needs your OK, it asks "… Allow it?" and the assistant keeps listening for yes or no. Assist requests share one Jeeves history (`api:assist`), so follow-ups work.
+
+Tests (Python 3.14): `pip install pytest-homeassistant-custom-component==0.13.373 hassil home-assistant-intents gazetteer-matcher`, then `cd ha && pytest`.
 
 ## Usage (CLI, development)
 

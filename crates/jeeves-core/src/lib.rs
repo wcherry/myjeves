@@ -13,7 +13,9 @@ pub mod scheduler;
 pub mod store;
 pub mod tool;
 
-pub use agent::{Agent, JobKind, JobStatus, PreparedJob, RunOutcome, RunRequest, Turn};
+pub use agent::{
+    Agent, JobKind, JobStatus, PreparedJob, RunOutcome, RunRequest, Turn, VOICE_SOURCE,
+};
 pub use chat::{ChatService, ChatSink, IncomingMessage};
 pub use config::{
     ChatConfig, Config, HomeAssistantConfig, MatrixConfig, NeutrinoConfig, SchedulerConfig,

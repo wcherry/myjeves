@@ -357,6 +357,9 @@ struct ApiAsk {
     prompt: String,
     /// Separate history per caller if wanted; defaults to "api".
     conversation: Option<String>,
+    /// The answer will be spoken (Siri, HA Assist): ask for short plain speech.
+    #[serde(default)]
+    voice: bool,
 }
 
 /// Starts a job. Interactive answers are awaited (up to `web.api_wait_secs`);
@@ -378,7 +381,12 @@ async fn api_ask(State(state): State<Arc<AppState>>, Json(body): Json<ApiAsk>) -
         .unwrap_or_else(|| API_CONVERSATION.into());
     let ask = Ask {
         prompt: prompt.to_string(),
-        source: "api".into(),
+        source: if body.voice {
+            jeeves_core::VOICE_SOURCE
+        } else {
+            "api"
+        }
+        .into(),
         conversation,
     };
     let job = match state.dispatcher.dispatch(ask, state.confirmer()).await {

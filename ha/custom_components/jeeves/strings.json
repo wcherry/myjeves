@@ -1,0 +1,27 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Jeeves",
+        "description": "Create an API token on the Jeeves dashboard (API tokens) and paste it here.",
+        "data": {
+          "url": "Jeeves URL",
+          "token": "API token"
+        },
+        "data_description": {
+          "url": "The Jeeves server as Home Assistant reaches it, e.g. http://10.0.0.48:8080",
+          "token": "Starts with jvs_"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Couldn't reach Jeeves at that URL.",
+      "invalid_auth": "Jeeves refused the token. Is it revoked?",
+      "invalid_url": "Start the URL with http:// or https://",
+      "invalid_token": "API tokens start with jvs_ (the dashboard password won't do)."
+    },
+    "abort": {
+      "already_configured": "This Jeeves server is already set up."
+    }
+  }
+}
