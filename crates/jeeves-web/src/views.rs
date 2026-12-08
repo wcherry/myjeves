@@ -372,18 +372,24 @@ pub fn audit(rows: &[AuditRow]) -> Markup {
 
 /// API tokens; `created` is (name, token) right after making one, the only
 /// time the token is shown.
-pub fn tokens(tokens: &[ApiTokenRow], created: Option<(&str, &str)>) -> Markup {
+/// `created`: a token just made (name, token, and an SVG QR code that sets
+/// up the iOS app).
+pub fn tokens(tokens: &[ApiTokenRow], created: Option<(&str, &str, Option<&str>)>) -> Markup {
     layout(
         "API tokens",
         false,
         true,
         html! {
             h1 { "API tokens" }
-            @if let Some((name, token)) = created {
+            @if let Some((name, token, qr)) = created {
                 div.card.confirm {
                     b { "Token “" (name) "” created. Copy it now; it won't be shown again." }
                     pre { (token) }
                     p.hint { "Send it as " code { "Authorization: Bearer <token>" } " to " code { "/api/ask" } "." }
+                    @if let Some(svg) = qr {
+                        p.hint { "For the Jeeves iPhone app: scan this with the Camera app. It holds this server's address and the token." }
+                        div style="width:220px;background:#fff;padding:8px;border-radius:8px" { (PreEscaped(svg)) }
+                    }
                 }
             }
             p.muted {

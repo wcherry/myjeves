@@ -1,0 +1,620 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0D3C7A6B34E206E29A659F43 /* JeevesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08BDBE150695C32C79FE4D17 /* JeevesApp.swift */; };
+		0D53AEB8EB529B049F0BD3B9 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E14C4A87408DF5EF2E99B003 /* SettingsView.swift */; };
+		105EEF4418D10BC94B6AB10F /* ConfirmationCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 342A0CEB3C0DF1FE5B6F5ACD /* ConfirmationCard.swift */; };
+		12A9BDB89F3F2D9E47D31CB7 /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20837B17DCEE111D74CD1939 /* MarkdownView.swift */; };
+		1777ED6376E47C0F7832F0BA /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4863F6B50E28DBCB7AFD32A /* MarkdownBlocks.swift */; };
+		49E21611308F5DF1F709190C /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962FFAFCFC17C696DD3A067D /* RootView.swift */; };
+		4C3ADE7A7D3932EC7580B47C /* JeevesClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D282604382AC265F54B00314 /* JeevesClient.swift */; };
+		5B57B153C6BB7EC5BD2E57E2 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F620050475096939B94DF8 /* ConnectView.swift */; };
+		76582C33544226932A8ACBAC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F76EF515A271764E9889337D /* Assets.xcassets */; };
+		7E381F52FD4019D6FC30B1F0 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6E291070BBD1EADA040301B /* Models.swift */; };
+		888DDAB3B45E63B27A726CC4 /* Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4167589A6C9B7B0792E50054 /* Connection.swift */; };
+		8D395434F2308B5AB6714FE5 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10DB832C04DCD7FB4D5867CF /* AppModel.swift */; };
+		9B7ED08EA4F8B31313BF6AC7 /* JobsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44635E7269C10EE2BE9CF8BA /* JobsView.swift */; };
+		A72DE70AC712E03EC8031F8E /* JeevesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60CAA8A4AE3DF23A81EE75F /* JeevesUITests.swift */; };
+		AEA7BC922DFC51657942658A /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D995B8247140AD525FC0E1AE /* ChatView.swift */; };
+		B22A798D48721181022ACCDC /* ApprovalsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 876055E201AD4C838B7188CA /* ApprovalsView.swift */; };
+		BBBB520C0A39EF86FD6A401C /* JeevesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7CF41CE0BEF24D13B1A8CB8 /* JeevesTests.swift */; };
+		FBB535367CAE28F893DCAE8E /* PushSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A073CF1BE5E134E7DA1CF6EA /* PushSupport.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		40EFEE3109A0BE13F19A48F9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 80C26B7AC96FBFB3B9A0F2EF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9DDE3AFB880C0B69041198A7;
+			remoteInfo = Jeeves;
+		};
+		9AA8589645615C401BDC9B17 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 80C26B7AC96FBFB3B9A0F2EF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9DDE3AFB880C0B69041198A7;
+			remoteInfo = Jeeves;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		08BDBE150695C32C79FE4D17 /* JeevesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JeevesApp.swift; sourceTree = "<group>"; };
+		10DB832C04DCD7FB4D5867CF /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		20837B17DCEE111D74CD1939 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
+		23156FEC8263298DC8FC5B65 /* Jeeves.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Jeeves.entitlements; sourceTree = "<group>"; };
+		341EBF19C29DB068ACE43FD3 /* Jeeves.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Jeeves.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		342A0CEB3C0DF1FE5B6F5ACD /* ConfirmationCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfirmationCard.swift; sourceTree = "<group>"; };
+		4167589A6C9B7B0792E50054 /* Connection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Connection.swift; sourceTree = "<group>"; };
+		44635E7269C10EE2BE9CF8BA /* JobsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobsView.swift; sourceTree = "<group>"; };
+		504832DDB04E7268276B8DF3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		66F620050475096939B94DF8 /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
+		876055E201AD4C838B7188CA /* ApprovalsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalsView.swift; sourceTree = "<group>"; };
+		8C2EEB4E337A3170A985530E /* JeevesUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = JeevesUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		962FFAFCFC17C696DD3A067D /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		9A597D37E75780E36A0F6432 /* JeevesTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = JeevesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A073CF1BE5E134E7DA1CF6EA /* PushSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushSupport.swift; sourceTree = "<group>"; };
+		D282604382AC265F54B00314 /* JeevesClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JeevesClient.swift; sourceTree = "<group>"; };
+		D60CAA8A4AE3DF23A81EE75F /* JeevesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JeevesUITests.swift; sourceTree = "<group>"; };
+		D995B8247140AD525FC0E1AE /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
+		E14C4A87408DF5EF2E99B003 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		E4863F6B50E28DBCB7AFD32A /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
+		E6E291070BBD1EADA040301B /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		E7CF41CE0BEF24D13B1A8CB8 /* JeevesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JeevesTests.swift; sourceTree = "<group>"; };
+		F76EF515A271764E9889337D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		205580C32F27DCFCF8FDAFB1 /* Markdown */ = {
+			isa = PBXGroup;
+			children = (
+				E4863F6B50E28DBCB7AFD32A /* MarkdownBlocks.swift */,
+				20837B17DCEE111D74CD1939 /* MarkdownView.swift */,
+			);
+			path = Markdown;
+			sourceTree = "<group>";
+		};
+		3871981BD36DC66CF9BB3185 /* JeevesUITests */ = {
+			isa = PBXGroup;
+			children = (
+				D60CAA8A4AE3DF23A81EE75F /* JeevesUITests.swift */,
+			);
+			path = JeevesUITests;
+			sourceTree = "<group>";
+		};
+		78AECB24F3FC7D935F136ED3 /* Push */ = {
+			isa = PBXGroup;
+			children = (
+				A073CF1BE5E134E7DA1CF6EA /* PushSupport.swift */,
+			);
+			path = Push;
+			sourceTree = "<group>";
+		};
+		7BBD739A5200C41BE5262443 /* JeevesTests */ = {
+			isa = PBXGroup;
+			children = (
+				E7CF41CE0BEF24D13B1A8CB8 /* JeevesTests.swift */,
+			);
+			path = JeevesTests;
+			sourceTree = "<group>";
+		};
+		809F8A6B9D3B39367239EDAA /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				341EBF19C29DB068ACE43FD3 /* Jeeves.app */,
+				9A597D37E75780E36A0F6432 /* JeevesTests.xctest */,
+				8C2EEB4E337A3170A985530E /* JeevesUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		8ED4931599DF18AB6DBB720D = {
+			isa = PBXGroup;
+			children = (
+				F140A47350B5301CE030A54C /* Jeeves */,
+				7BBD739A5200C41BE5262443 /* JeevesTests */,
+				3871981BD36DC66CF9BB3185 /* JeevesUITests */,
+				809F8A6B9D3B39367239EDAA /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		9772F9243F4EE7DA3B9E9976 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				876055E201AD4C838B7188CA /* ApprovalsView.swift */,
+				D995B8247140AD525FC0E1AE /* ChatView.swift */,
+				342A0CEB3C0DF1FE5B6F5ACD /* ConfirmationCard.swift */,
+				66F620050475096939B94DF8 /* ConnectView.swift */,
+				44635E7269C10EE2BE9CF8BA /* JobsView.swift */,
+				962FFAFCFC17C696DD3A067D /* RootView.swift */,
+				E14C4A87408DF5EF2E99B003 /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		E2A583FE5168BA1AEF307BA8 /* API */ = {
+			isa = PBXGroup;
+			children = (
+				4167589A6C9B7B0792E50054 /* Connection.swift */,
+				D282604382AC265F54B00314 /* JeevesClient.swift */,
+				E6E291070BBD1EADA040301B /* Models.swift */,
+			);
+			path = API;
+			sourceTree = "<group>";
+		};
+		E2C42FA69D09CEED0563FA0F /* App */ = {
+			isa = PBXGroup;
+			children = (
+				10DB832C04DCD7FB4D5867CF /* AppModel.swift */,
+				08BDBE150695C32C79FE4D17 /* JeevesApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		F140A47350B5301CE030A54C /* Jeeves */ = {
+			isa = PBXGroup;
+			children = (
+				F76EF515A271764E9889337D /* Assets.xcassets */,
+				504832DDB04E7268276B8DF3 /* Info.plist */,
+				23156FEC8263298DC8FC5B65 /* Jeeves.entitlements */,
+				E2A583FE5168BA1AEF307BA8 /* API */,
+				E2C42FA69D09CEED0563FA0F /* App */,
+				205580C32F27DCFCF8FDAFB1 /* Markdown */,
+				78AECB24F3FC7D935F136ED3 /* Push */,
+				9772F9243F4EE7DA3B9E9976 /* Views */,
+			);
+			path = Jeeves;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5A628B12C5101B6086A1B70C /* JeevesUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FBEDD68E0758E9333948EC50 /* Build configuration list for PBXNativeTarget "JeevesUITests" */;
+			buildPhases = (
+				644D9BE688902986F4E06D10 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F977B69DFE03DEB7380CAD21 /* PBXTargetDependency */,
+			);
+			name = JeevesUITests;
+			packageProductDependencies = (
+			);
+			productName = JeevesUITests;
+			productReference = 8C2EEB4E337A3170A985530E /* JeevesUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		97CC83835CA1898E369EAA59 /* JeevesTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F70A8BB72A6755C140AD8B90 /* Build configuration list for PBXNativeTarget "JeevesTests" */;
+			buildPhases = (
+				2CAEBB94EE74366DFC6AF017 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				41EE64F0E70EE323BD40E2E0 /* PBXTargetDependency */,
+			);
+			name = JeevesTests;
+			packageProductDependencies = (
+			);
+			productName = JeevesTests;
+			productReference = 9A597D37E75780E36A0F6432 /* JeevesTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		9DDE3AFB880C0B69041198A7 /* Jeeves */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5134BA4DA0A5658FFD568399 /* Build configuration list for PBXNativeTarget "Jeeves" */;
+			buildPhases = (
+				E9D84E6A0A8CDBA6DD617E9E /* Sources */,
+				41D3F42C3D969A00B47E5637 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Jeeves;
+			packageProductDependencies = (
+			);
+			productName = Jeeves;
+			productReference = 341EBF19C29DB068ACE43FD3 /* Jeeves.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		80C26B7AC96FBFB3B9A0F2EF /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					5A628B12C5101B6086A1B70C = {
+						TestTargetID = 9DDE3AFB880C0B69041198A7;
+					};
+					9DDE3AFB880C0B69041198A7 = {
+						DevelopmentTeam = 46KWJJ63FU;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 5AFC3A2BEF1015854391C8EE /* Build configuration list for PBXProject "Jeeves" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 8ED4931599DF18AB6DBB720D;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				9DDE3AFB880C0B69041198A7 /* Jeeves */,
+				97CC83835CA1898E369EAA59 /* JeevesTests */,
+				5A628B12C5101B6086A1B70C /* JeevesUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		41D3F42C3D969A00B47E5637 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				76582C33544226932A8ACBAC /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2CAEBB94EE74366DFC6AF017 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BBBB520C0A39EF86FD6A401C /* JeevesTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		644D9BE688902986F4E06D10 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A72DE70AC712E03EC8031F8E /* JeevesUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E9D84E6A0A8CDBA6DD617E9E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8D395434F2308B5AB6714FE5 /* AppModel.swift in Sources */,
+				B22A798D48721181022ACCDC /* ApprovalsView.swift in Sources */,
+				AEA7BC922DFC51657942658A /* ChatView.swift in Sources */,
+				105EEF4418D10BC94B6AB10F /* ConfirmationCard.swift in Sources */,
+				5B57B153C6BB7EC5BD2E57E2 /* ConnectView.swift in Sources */,
+				888DDAB3B45E63B27A726CC4 /* Connection.swift in Sources */,
+				0D3C7A6B34E206E29A659F43 /* JeevesApp.swift in Sources */,
+				4C3ADE7A7D3932EC7580B47C /* JeevesClient.swift in Sources */,
+				9B7ED08EA4F8B31313BF6AC7 /* JobsView.swift in Sources */,
+				1777ED6376E47C0F7832F0BA /* MarkdownBlocks.swift in Sources */,
+				12A9BDB89F3F2D9E47D31CB7 /* MarkdownView.swift in Sources */,
+				7E381F52FD4019D6FC30B1F0 /* Models.swift in Sources */,
+				FBB535367CAE28F893DCAE8E /* PushSupport.swift in Sources */,
+				49E21611308F5DF1F709190C /* RootView.swift in Sources */,
+				0D53AEB8EB529B049F0BD3B9 /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		41EE64F0E70EE323BD40E2E0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 9DDE3AFB880C0B69041198A7 /* Jeeves */;
+			targetProxy = 40EFEE3109A0BE13F19A48F9 /* PBXContainerItemProxy */;
+		};
+		F977B69DFE03DEB7380CAD21 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 9DDE3AFB880C0B69041198A7 /* Jeeves */;
+			targetProxy = 9AA8589645615C401BDC9B17 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		00D53D47E3D29816DE8259D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Jeeves/Jeeves.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 46KWJJ63FU;
+				INFOPLIST_FILE = Jeeves/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.williamcherry.jeeves;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		2F4D167F192493A9C0E343BE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.williamcherry.JeevesTests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Jeeves.app/Jeeves";
+			};
+			name = Release;
+		};
+		4E87E0A1893C684FBB488366 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.williamcherry.JeevesUITests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Jeeves;
+			};
+			name = Release;
+		};
+		6B8DB0355AEC3FB26280D077 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		A7426C7098DAA94DB1607BC0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.williamcherry.JeevesUITests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Jeeves;
+			};
+			name = Debug;
+		};
+		C4BE5E54E070240AA56C4EA6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Jeeves/Jeeves.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 46KWJJ63FU;
+				INFOPLIST_FILE = Jeeves/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.williamcherry.jeeves;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		C9A159B7281AB080B9A3EDCA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.williamcherry.JeevesTests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Jeeves.app/Jeeves";
+			};
+			name = Debug;
+		};
+		CE602B8AF9116D09716A91A5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5134BA4DA0A5658FFD568399 /* Build configuration list for PBXNativeTarget "Jeeves" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				00D53D47E3D29816DE8259D9 /* Debug */,
+				C4BE5E54E070240AA56C4EA6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		5AFC3A2BEF1015854391C8EE /* Build configuration list for PBXProject "Jeeves" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CE602B8AF9116D09716A91A5 /* Debug */,
+				6B8DB0355AEC3FB26280D077 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F70A8BB72A6755C140AD8B90 /* Build configuration list for PBXNativeTarget "JeevesTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C9A159B7281AB080B9A3EDCA /* Debug */,
+				2F4D167F192493A9C0E343BE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FBEDD68E0758E9333948EC50 /* Build configuration list for PBXNativeTarget "JeevesUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A7426C7098DAA94DB1607BC0 /* Debug */,
+				4E87E0A1893C684FBB488366 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 80C26B7AC96FBFB3B9A0F2EF /* Project object */;
+}

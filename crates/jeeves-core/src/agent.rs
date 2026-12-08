@@ -11,6 +11,7 @@ use jeeves_llm::{
 use serde_json::{Value, json};
 
 use crate::config::{Config, RoleConfig};
+use crate::notify::{Notice, Notifier};
 use crate::policy::{ConfirmRequest, Confirmer, Decision, ToolClass};
 use crate::store::{AuditEntry, NewJob, Store};
 use crate::tool::{ToolContext, ToolRegistry};
@@ -150,6 +151,7 @@ pub struct Agent {
     store: Arc<Store>,
     config: Arc<Config>,
     confirmer: Arc<dyn Confirmer>,
+    notifier: Option<Arc<dyn Notifier>>,
 }
 
 impl Agent {
@@ -166,6 +168,34 @@ impl Agent {
             store,
             config,
             confirmer,
+            notifier: None,
+        }
+    }
+
+    /// Tells `notifier` about every job that ends (push notifications).
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = Some(notifier);
+        self
+    }
+
+    fn notify_finished(
+        &self,
+        job_id: &str,
+        request: &RunRequest,
+        status: &str,
+        text: Option<&str>,
+        started: std::time::Instant,
+    ) {
+        if let Some(n) = &self.notifier {
+            n.notify(Notice::JobFinished {
+                job_id: job_id.to_string(),
+                kind: request.kind,
+                status: status.to_string(),
+                prompt: request.prompt.clone(),
+                text: text.map(str::to_string),
+                scheduled: request.schedule_id.is_some(),
+                seconds: started.elapsed().as_secs(),
+            });
         }
     }
 
@@ -233,6 +263,7 @@ impl Agent {
             role,
             request,
         } = job;
+        let started = std::time::Instant::now();
         let run = Run {
             job_id: &job_id,
             request: &request,
@@ -242,6 +273,7 @@ impl Agent {
             Ok(r) => {
                 self.store
                     .finish_job(&job_id, r.status.as_str(), Some(&r.text), None)?;
+                self.notify_finished(&job_id, &request, r.status.as_str(), Some(&r.text), started);
                 Ok(RunOutcome {
                     job_id,
                     status: r.status,
@@ -260,6 +292,13 @@ impl Agent {
                 {
                     tracing::error!(error = %store_err, job_id, "could not record job failure");
                 }
+                self.notify_finished(
+                    &job_id,
+                    &request,
+                    JobStatus::Failed.as_str(),
+                    Some(&message),
+                    started,
+                );
                 Err(e.context(format!("job {job_id} failed")))
             }
         }

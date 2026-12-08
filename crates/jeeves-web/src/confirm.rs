@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use jeeves_core::{ConfirmRequest, Confirmer};
+use jeeves_core::{ConfirmRequest, Confirmer, Notice, Notifier};
 use tokio::sync::oneshot;
 
 /// What the dashboard shows for a pending confirmation.
@@ -32,9 +32,16 @@ struct Pending {
 pub struct WebConfirmations {
     pending: Mutex<BTreeMap<u64, Pending>>,
     next_id: AtomicU64,
+    notifier: OnceLock<Arc<dyn Notifier>>,
 }
 
 impl WebConfirmations {
+    /// Tells `notifier` about each new confirmation (push notifications).
+    /// Only the first call has an effect.
+    pub fn set_notifier(&self, notifier: Arc<dyn Notifier>) {
+        let _ = self.notifier.set(notifier);
+    }
+
     fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Pending>> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -44,21 +51,26 @@ impl WebConfirmations {
         let (tx, rx) = oneshot::channel();
         let input = serde_json::to_string_pretty(&request.input)
             .unwrap_or_else(|_| request.input.to_string());
-        self.lock().insert(
+        let view = PendingView {
             id,
-            Pending {
-                view: PendingView {
-                    id,
-                    job_id: request.job_id.clone(),
-                    tool: request.tool.clone(),
-                    class: request.class.as_str().replace('_', " "),
-                    input,
-                    summary: describe(&request.tool, &request.input),
-                    asked_at: chrono::Utc::now(),
-                },
-                answer: tx,
-            },
-        );
+            job_id: request.job_id.clone(),
+            tool: request.tool.clone(),
+            class: request.class.as_str().replace('_', " "),
+            input,
+            summary: describe(&request.tool, &request.input),
+            asked_at: chrono::Utc::now(),
+        };
+        let notice = Notice::Confirmation {
+            id,
+            job_id: view.job_id.clone(),
+            tool: view.tool.clone(),
+            summary: view.summary.clone(),
+        };
+        // Pending before anyone hears of it, so an instant answer finds it.
+        self.lock().insert(id, Pending { view, answer: tx });
+        if let Some(n) = self.notifier.get() {
+            n.notify(notice);
+        }
         (id, rx)
     }
 

@@ -4,7 +4,7 @@ A self-hosted personal assistant: background research, scheduling, Home Assistan
 
 See [docs/architecture.md](docs/architecture.md) for the design and the phased plan.
 
-## Status: phase 6 (voice: HA Assist and Siri)
+## Status: phase 7 (iPhone app with push notifications)
 
 What exists so far:
 
@@ -23,6 +23,8 @@ What exists so far:
 - **`jeeves-web`**: the dashboard and HTTP API. Server-rendered pages with no JavaScript and a strict Content-Security-Policy; model output is rendered as sanitised Markdown.
 - **`jeeves-matrix`**: an optional Matrix channel (`matrix-sdk`, end-to-end encryption supported). Not part of the MVP.
 - **`jeeves-tools`**: built-in tools (`current_time` for now). Anthropic's web search and fetch run server-side.
+- **`jeeves-push`**: push notifications to the iPhone app through Apple Push Notification service (token auth with the APNs `.p8` key): finished background jobs, and actions waiting for your OK with Allow / Decline buttons.
+- **`ios/`**: the Jeeves iPhone app (SwiftUI): ask, jobs and reports, approvals, notifications.
 - **`ha/custom_components/jeeves`**: a Home Assistant integration (Python) that makes Jeeves an Assist conversation agent. Assist keeps its fast local commands and hands everything else to Jeeves.
 - **`jeeves`**: the CLI and `jeeves serve` (dashboard + API; Matrix with `--features matrix`).
 
@@ -70,9 +72,36 @@ curl -s http://<server>:8080/api/ask -H "Authorization: Bearer $TOKEN" \
 # {"job_id": "...", "kind": "interactive", "status": "completed", "text": "It's 9:52 AM ..."}
 ```
 
-Quick questions wait for the answer (up to `web.api_wait_secs`); research returns at once with `"status": "running"`, and `GET /api/jobs/<id>` has the result later. Optional `"conversation": "siri"` keeps a separate history.
+Quick questions wait for the answer (up to `web.api_wait_secs`); research returns at once with `"status": "running"`, and `GET /api/jobs/<id>` has the result later. Optional `"conversation": "siri"` keeps a separate history. `GET /api/jobs?limit=30&conversation=siri&full=true` lists recent jobs (answers are previews unless `full`).
 
 If Jeeves needs your OK, the answer is `"status": "needs_confirmation"` with `"text": "I need your OK to … Allow it?"` and a `confirmation` object. Answer with `POST /api/confirmations/<id>` `{"allow": true}` (or `false`); that returns the job's next step in the same shape. `GET /api/confirmations` lists what's waiting. Unanswered confirmations are declined after `chat.confirm_timeout_secs`.
+
+### iPhone app
+
+`ios/` is the Jeeves app: **Ask** (a conversation with Jeeves; research runs in the background), **Jobs** (everything Jeeves did, from any interface, with reports), **Approvals** (actions waiting for your OK) and **Settings**. Notifications arrive when background research or a scheduled job finishes, when a quick question takes longer than `push.interactive_after_secs`, and when Jeeves needs your OK; that one has **Allow** (needs Face ID) and **Decline** buttons right on the notification.
+
+Install it (Xcode 16 or later, [XcodeGen](https://github.com/yonaskolb/XcodeGen)):
+
+```sh
+cd ios && xcodegen generate && open Jeeves.xcodeproj
+```
+
+Pick your team under Signing & Capabilities if it isn't yours (`DEVELOPMENT_TEAM` and the bundle id `dev.williamcherry.jeeves` are in `project.yml`), plug in the iPhone and press Run. To connect it, create an API token on the dashboard (**API tokens**) and scan the QR code it shows with the iPhone **Camera** app; or type the server address and token into the app.
+
+**Push notifications** need an APNs key on the server:
+
+1. In the Apple Developer account: Certificates, Identifiers & Profiles → **Keys** → + → enable **Apple Push Notifications service (APNs)**. Download the `.p8` file (only once) and note its Key ID and your Team ID.
+2. Put the file in an `apns/` folder next to `compose.yaml` (mounted read-only at `/app/apns`). The container runs as uid 10001, so `sudo chown 10001 apns/*.p8 && sudo chmod 400 apns/*.p8`. Then add to `.env`:
+   ```sh
+   JEEVES_APNS_KEY_FILE=/app/apns/AuthKey_ABCDE12345.p8
+   JEEVES_APNS_KEY_ID=ABCDE12345
+   JEEVES_APNS_TEAM_ID=<your team id>
+   ```
+3. `docker compose up -d`; the log says `push notifications on`. The app registers itself when you allow notifications.
+
+Builds run from Xcode use Apple's sandbox push servers and TestFlight/App Store builds the production ones; the app tells the server which. Notification text passes through Apple's servers: set `push.include_text = false` to send only "Done: <your question>" and "Allow <tool>?". Revoking the app's API token stops its notifications.
+
+Tests: `cd ios && xcodebuild test -project Jeeves.xcodeproj -scheme Jeeves -destination 'platform=iOS Simulator,name=iPhone 15 Pro'`. `JeevesUITests` drives the whole app (connect, ask, approve, a background report) against a running server when `TEST_RUNNER_JEEVES_E2E_URL` and `TEST_RUNNER_JEEVES_E2E_TOKEN` are set (and `TEST_RUNNER_JEEVES_E2E_SHOTS` to save screenshots). Point that server's `llm.base_url` at a scripted fake of the Messages API, not at Claude: the test sends fixed prompts ("Hello there", "Please schedule a morning digest" with `policy.reversible_write = "confirm"`, "Research a 3 day Malta trip").
 
 ### Siri (Apple Shortcuts)
 

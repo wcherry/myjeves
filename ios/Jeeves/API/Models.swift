@@ -1,0 +1,88 @@
+import Foundation
+
+/// A job as `GET /api/jobs` and `GET /api/jobs/{id}` return it.
+struct Job: Decodable, Identifiable, Equatable {
+    let id: String
+    let kind: String
+    let status: String
+    let source: String
+    let prompt: String
+    let text: String?
+    let error: String?
+    let createdAt: String
+    let finishedAt: String?
+    let scheduled: Bool
+    let costUSD: Double?
+    let confirmations: [Confirmation]
+
+    enum CodingKeys: String, CodingKey {
+        case id = "job_id"
+        case kind, status, source, prompt, text, error, scheduled, confirmations
+        case createdAt = "created_at"
+        case finishedAt = "finished_at"
+        case costUSD = "cost_usd"
+    }
+
+    var isRunning: Bool { status == "running" }
+    var isResearch: Bool { kind == "research" }
+    var created: Date? { JeevesDate.parse(createdAt) }
+
+    /// What to show as the answer.
+    var answer: String? {
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+        if let error { return "Failed: \(error)" }
+        return nil
+    }
+}
+
+struct JobList: Decodable {
+    let jobs: [Job]
+}
+
+/// An action waiting for the user's OK.
+struct Confirmation: Decodable, Identifiable, Equatable {
+    let id: UInt64
+    let jobID: String
+    let tool: String
+    let `class`: String
+    let summary: String
+    let input: String
+    let askedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, tool, `class`, summary, input
+        case jobID = "job_id"
+        case askedAt = "asked_at"
+    }
+}
+
+struct ConfirmationList: Decodable {
+    let confirmations: [Confirmation]
+}
+
+/// `POST /api/ask` and `POST /api/confirmations/{id}` reply.
+struct StepReply: Decodable, Equatable {
+    let jobID: String
+    let kind: String
+    let status: String
+    let text: String
+
+    enum CodingKeys: String, CodingKey {
+        case jobID = "job_id"
+        case kind, status, text
+    }
+}
+
+enum JeevesDate {
+    private static let fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let plain = ISO8601DateFormatter()
+
+    /// The server writes RFC 3339 timestamps, with or without fractions.
+    static func parse(_ s: String) -> Date? {
+        fractional.date(from: s) ?? plain.date(from: s)
+    }
+}

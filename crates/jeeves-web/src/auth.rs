@@ -69,16 +69,25 @@ pub fn new_api_token() -> Result<(String, String)> {
 }
 
 /// Whether a bearer value is a live API token (records its use).
-fn api_token_valid(state: &AppState, bearer: &str) -> bool {
-    bearer.starts_with(API_TOKEN_PREFIX)
-        && state
-            .store
-            .use_api_token(&token_hash(bearer))
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "api token lookup failed");
-                None
-            })
-            .is_some()
+/// The id of the unrevoked API token `bearer`, if it is one.
+fn api_token_id(state: &AppState, bearer: &str) -> Option<String> {
+    if !bearer.starts_with(API_TOKEN_PREFIX) {
+        return None;
+    }
+    state
+        .store
+        .use_api_token(&token_hash(bearer))
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "api token lookup failed");
+            None
+        })
+}
+
+/// Who made an API request: the API token's id, or `None` for the
+/// password. Handlers read it as an extension.
+#[derive(Debug, Clone)]
+pub struct ApiCaller {
+    pub token_id: Option<String>,
 }
 
 pub fn token_hash(token: &str) -> String {
@@ -151,15 +160,22 @@ pub async fn require_auth(
     request: Request,
     next: Next,
 ) -> Response {
-    let headers = request.headers();
+    let mut request = request;
     let is_api = request.uri().path().starts_with("/api/");
 
     // The API takes the password or an API token as a bearer token.
-    if is_api
-        && bearer(headers).is_some_and(|b| state.password.matches(b) || api_token_valid(&state, b))
-    {
-        return next.run(request).await;
+    if is_api && let Some(b) = bearer(request.headers()) {
+        let caller = if state.password.matches(b) {
+            Some(ApiCaller { token_id: None })
+        } else {
+            api_token_id(&state, b).map(|id| ApiCaller { token_id: Some(id) })
+        };
+        if let Some(caller) = caller {
+            request.extensions_mut().insert(caller);
+            return next.run(request).await;
+        }
     }
+    let headers = request.headers();
     if session_valid(&state, headers) {
         if request.method() != Method::GET && !origin_ok(headers) {
             return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();

@@ -724,3 +724,51 @@ async fn voice_requests_ask_for_plain_speech() {
     assert!(first_text(1).contains("Reply channel: spoken aloud"));
     assert!(first_text(1).ends_with("</context>\n\nhello"));
 }
+
+#[derive(Default)]
+struct Recorder(std::sync::Mutex<Vec<crate::Notice>>);
+
+impl crate::Notifier for Recorder {
+    fn notify(&self, notice: crate::Notice) {
+        self.0.lock().unwrap().push(notice);
+    }
+}
+
+#[tokio::test]
+async fn finished_jobs_are_announced() {
+    let h = harness(
+        vec![response(
+            "end_turn",
+            json!([{"type": "text", "text": "Done."}]),
+        )],
+        vec![],
+        Arc::new(DenyAll),
+    );
+    let recorder = Arc::new(Recorder::default());
+    let agent = h.agent.with_notifier(recorder.clone());
+    let mut request = ask("summarise my week");
+    request.kind = JobKind::Research;
+    request.schedule_id = Some("s1".into());
+    let outcome = agent.run(request).await.unwrap();
+    let notices = recorder.0.lock().unwrap().clone();
+    assert_eq!(notices.len(), 1);
+    match &notices[0] {
+        crate::Notice::JobFinished {
+            job_id,
+            kind,
+            status,
+            prompt,
+            text,
+            scheduled,
+            ..
+        } => {
+            assert_eq!(job_id, &outcome.job_id);
+            assert_eq!(*kind, JobKind::Research);
+            assert_eq!(status, "completed");
+            assert_eq!(prompt, "summarise my week");
+            assert_eq!(text.as_deref(), Some("Done."));
+            assert!(scheduled);
+        }
+        other => panic!("unexpected notice {other:?}"),
+    }
+}

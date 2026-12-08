@@ -2,9 +2,13 @@
 //!
 //! - `GET /` asks and jobs, `GET /jobs/{id}` one job, `GET /audit` tool calls
 //! - `POST /api/ask` `{"prompt": "..."}` -> `{"job_id", "kind", "status", "text"}`
+//! - `GET /api/jobs?limit=30&conversation=ios&full=true` recent jobs, newest first
 //! - `GET /api/jobs/{id}` job as JSON
 //! - `GET /api/confirmations` pending confirmations
 //! - `POST /api/confirmations/{id}` `{"allow": true}` -> the job's next step
+//! - `POST /api/devices` `{"apns_token", "name", "environment"}` registers a
+//!   phone for push notifications (API tokens only); `DELETE
+//!   /api/devices/{apns_token}` removes it
 //!
 //! `/api/ask` and answering a confirmation return the same shape: `status` is
 //! a job status, `running` (still going after `web.api_wait_secs`), or
@@ -23,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -33,7 +37,7 @@ use jeeves_core::{Ask, Config, Dispatcher, JobKind, SchedulePatch, Scheduler, St
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::auth::{Password, require_auth};
+use crate::auth::{ApiCaller, Password, require_auth};
 use crate::confirm::{WebConfirmations, WebConfirmer};
 use crate::views::JobListItem;
 
@@ -72,7 +76,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/audit", get(audit_page))
         .route("/logout", post(logout))
         .route("/api/ask", post(api_ask))
+        .route("/api/jobs", get(api_jobs))
         .route("/api/jobs/{id}", get(api_job))
+        .route("/api/devices", post(api_register_device))
+        .route(
+            "/api/devices/{apns_token}",
+            axum::routing::delete(api_forget_device),
+        )
         .route("/api/confirmations", get(api_confirmations))
         .route("/api/confirmations/{id}", post(api_confirm))
         .route("/tokens", get(tokens_page).post(create_token))
@@ -374,11 +384,7 @@ async fn api_ask(State(state): State<Arc<AppState>>, Json(body): Json<ApiAsk>) -
         )
             .into_response();
     }
-    let conversation = body
-        .conversation
-        .filter(|c| !c.trim().is_empty())
-        .map(|c| format!("{API_CONVERSATION}:{c}"))
-        .unwrap_or_else(|| API_CONVERSATION.into());
+    let conversation = api_conversation(body.conversation);
     let ask = Ask {
         prompt: prompt.to_string(),
         source: if body.voice {
@@ -410,6 +416,13 @@ async fn api_ask(State(state): State<Arc<AppState>>, Json(body): Json<ApiAsk>) -
         .into_response(),
         JobKind::Interactive => Json(next_step(&state, &job.job_id).await).into_response(),
     }
+}
+
+/// The stored conversation id for an API caller's conversation name.
+fn api_conversation(name: Option<String>) -> String {
+    name.filter(|c| !c.trim().is_empty())
+        .map(|c| format!("{API_CONVERSATION}:{}", c.trim()))
+        .unwrap_or_else(|| API_CONVERSATION.into())
 }
 
 /// How often `next_step` looks at the job.
@@ -458,11 +471,8 @@ async fn api_confirmations(State(state): State<Arc<AppState>>) -> Response {
     let pending: Vec<_> = state
         .confirmations
         .list()
-        .into_iter()
-        .map(|p| {
-            json!({"id": p.id, "job_id": p.job_id, "tool": p.tool, "class": p.class,
-                   "summary": p.summary, "input": p.input, "asked_at": p.asked_at.to_rfc3339()})
-        })
+        .iter()
+        .map(confirmation_json)
         .collect();
     Json(json!({"confirmations": pending})).into_response()
 }
@@ -505,7 +515,40 @@ struct TokenForm {
     name: String,
 }
 
-async fn create_token(State(state): State<Arc<AppState>>, Form(form): Form<TokenForm>) -> Response {
+/// `jeeves://connect?url=…&token=…` for the iOS app, as this server was
+/// reached (`Host`, and `X-Forwarded-Proto` behind `tailscale serve`).
+fn connect_url(headers: &HeaderMap, token: &str) -> Option<String> {
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .filter(|p| *p == "https")
+        .unwrap_or("http");
+    let mut url = url::Url::parse("jeeves://connect").ok()?;
+    url.query_pairs_mut()
+        .append_pair("url", &format!("{proto}://{host}"))
+        .append_pair("token", token);
+    Some(url.into())
+}
+
+/// The QR code as inline SVG (no external resources, so the CSP allows it).
+fn qr_svg(data: &str) -> Option<String> {
+    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
+    let svg = code
+        .render::<qrcode::render::svg::Color<'_>>()
+        .min_dimensions(200, 200)
+        .quiet_zone(false)
+        .build();
+    // Drop the XML declaration; the <svg> element goes inline.
+    svg.find("<svg")
+        .map(|i| svg[i..].replacen("<svg", "<svg width=\"100%\" height=\"100%\"", 1))
+}
+
+async fn create_token(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Form(form): Form<TokenForm>,
+) -> Response {
     let name = form.name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return views::message(
@@ -521,7 +564,8 @@ async fn create_token(State(state): State<Arc<AppState>>, Form(form): Form<Token
     match created.and_then(|token| Ok((token, state.store.api_tokens()?))) {
         Ok((token, tokens)) => {
             tracing::info!(name, "api token created");
-            views::tokens(&tokens, Some((name, &token))).into_response()
+            let qr = connect_url(&headers, &token).and_then(|u| qr_svg(&u));
+            views::tokens(&tokens, Some((name, &token, qr.as_deref()))).into_response()
         }
         Err(e) => internal_error(e),
     }
@@ -534,28 +578,170 @@ async fn revoke_token(State(state): State<Arc<AppState>>, Path(id): Path<String>
     }
 }
 
+fn confirmation_json(p: &confirm::PendingView) -> serde_json::Value {
+    json!({"id": p.id, "job_id": p.job_id, "tool": p.tool, "class": p.class,
+           "summary": p.summary, "input": p.input, "asked_at": p.asked_at.to_rfc3339()})
+}
+
+/// A job for the API. `full`: the whole answer, else a preview.
+fn job_json(
+    state: &AppState,
+    job: jeeves_core::store::JobRow,
+    full: bool,
+) -> Result<serde_json::Value> {
+    const PREVIEW_CHARS: usize = 240;
+    let usage = state.store.usage_totals(Some(&job.id), None)?;
+    let text = job.result.map(|t| {
+        if full || t.chars().count() <= PREVIEW_CHARS {
+            t
+        } else {
+            format!("{}…", t.chars().take(PREVIEW_CHARS).collect::<String>())
+        }
+    });
+    let confirmations: Vec<_> = state
+        .confirmations
+        .for_job(&job.id)
+        .iter()
+        .map(confirmation_json)
+        .collect();
+    Ok(json!({
+        "job_id": job.id,
+        "kind": job.kind,
+        "status": job.status,
+        "source": job.source,
+        "prompt": job.prompt,
+        "text": text,
+        "error": job.error,
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+        "scheduled": job.schedule_id.is_some(),
+        "cost_usd": (usage.unpriced_calls == 0).then_some(usage.cost_usd),
+        "pending_confirmations": confirmations.len(),
+        "confirmations": confirmations,
+    }))
+}
+
+#[derive(Deserialize)]
+struct JobsQuery {
+    limit: Option<usize>,
+    /// The API conversation name (as sent to `/api/ask`); all jobs if absent.
+    conversation: Option<String>,
+    #[serde(default)]
+    full: bool,
+}
+
+async fn api_jobs(State(state): State<Arc<AppState>>, Query(q): Query<JobsQuery>) -> Response {
+    let limit = q.limit.unwrap_or(JOB_LIST_LIMIT).clamp(1, 100);
+    let build = || -> Result<serde_json::Value> {
+        let jobs = match q.conversation {
+            Some(c) => state
+                .store
+                .recent_conversation_jobs(&api_conversation(Some(c)), limit)?,
+            None => state.store.recent_jobs(limit)?,
+        };
+        let jobs = jobs
+            .into_iter()
+            .map(|j| job_json(&state, j, q.full))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"jobs": jobs}))
+    };
+    match build() {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => internal_error(e),
+    }
+}
+
 async fn api_job(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let build = || -> Result<Option<serde_json::Value>> {
-        let Some(job) = state.store.job(&id)? else {
-            return Ok(None);
-        };
-        let usage = state.store.usage_totals(Some(&id), None)?;
-        Ok(Some(json!({
-            "job_id": job.id,
-            "kind": job.kind,
-            "status": job.status,
-            "prompt": job.prompt,
-            "text": job.result,
-            "error": job.error,
-            "created_at": job.created_at,
-            "finished_at": job.finished_at,
-            "cost_usd": (usage.unpriced_calls == 0).then_some(usage.cost_usd),
-            "pending_confirmations": state.confirmations.for_job(&id).len(),
-        })))
+        match state.store.job(&id)? {
+            Some(job) => Ok(Some(job_json(&state, job, true)?)),
+            None => Ok(None),
+        }
     };
     match build() {
         Ok(Some(v)) => Json(v).into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, Json(json!({"error": "no such job"}))).into_response(),
+        Err(e) => internal_error(e),
+    }
+}
+
+// ---- push devices ----
+
+#[derive(Deserialize)]
+struct DeviceBody {
+    apns_token: String,
+    name: String,
+    environment: String,
+}
+
+fn api_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({"error": message}))).into_response()
+}
+
+fn valid_apns_token(t: &str) -> bool {
+    (32..=200).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn api_register_device(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<ApiCaller>,
+    Json(body): Json<DeviceBody>,
+) -> Response {
+    let Some(token_id) = caller.token_id else {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "register devices with an API token, not the password",
+        );
+    };
+    let apns_token = body.apns_token.trim().to_ascii_lowercase();
+    if !valid_apns_token(&apns_token) {
+        return api_error(StatusCode::BAD_REQUEST, "apns_token must be hex");
+    }
+    if !matches!(body.environment.as_str(), "production" | "sandbox") {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "environment must be production or sandbox",
+        );
+    }
+    let name: String = body.name.trim().chars().take(60).collect();
+    let device = jeeves_core::PushDevice {
+        apns_token,
+        name: if name.is_empty() {
+            "iPhone".into()
+        } else {
+            name
+        },
+        environment: body.environment,
+    };
+    match state.store.upsert_push_device(&token_id, &device) {
+        Ok(()) => {
+            tracing::info!(
+                name = device.name,
+                environment = device.environment,
+                "push device registered"
+            );
+            Json(json!({"registered": true})).into_response()
+        }
+        Err(e) => internal_error(e),
+    }
+}
+
+async fn api_forget_device(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<ApiCaller>,
+    Path(apns_token): Path<String>,
+) -> Response {
+    let Some(token_id) = caller.token_id else {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "use the API token the device registered with",
+        );
+    };
+    match state
+        .store
+        .delete_push_device(&token_id, &apns_token.to_ascii_lowercase())
+    {
+        Ok(removed) => Json(json!({"removed": removed})).into_response(),
         Err(e) => internal_error(e),
     }
 }

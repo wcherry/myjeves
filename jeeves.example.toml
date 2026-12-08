@@ -112,6 +112,16 @@ url_env = "JEEVES_NEUTRINO_URL"
 token_env = "JEEVES_NEUTRINO_TOKEN"
 max_batch = 60                   # most tasks one call may create (plans)
 
+# Push notifications to the iPhone app (ios/). On when the three
+# environment variables are set (.env): the APNs key file, its id, team id.
+[push]
+bundle_id = "dev.williamcherry.jeeves"
+key_file_env = "JEEVES_APNS_KEY_FILE"
+key_id_env = "JEEVES_APNS_KEY_ID"
+team_id_env = "JEEVES_APNS_TEAM_ID"
+include_text = true              # false: no answer text in notifications (they pass through Apple)
+interactive_after_secs = 30      # notify quick questions only if they took longer than this
+
 # Optional Matrix channel (needs a build with `--features matrix`). Start a message with "research:" to skip
 # the router and start a background job directly.
 # [matrix]

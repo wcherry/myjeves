@@ -148,7 +148,30 @@ const MIGRATIONS: &[(&str, &str)] = &[
     );
     "#,
     ),
+    (
+        "0008_push_devices",
+        r#"
+    CREATE TABLE push_devices (
+        apns_token  TEXT PRIMARY KEY NOT NULL,
+        token_id    TEXT NOT NULL REFERENCES api_tokens(id),
+        name        TEXT NOT NULL,
+        environment TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+    );
+    "#,
+    ),
 ];
+
+/// A phone that gets push notifications. It belongs to the API token it
+/// registered with; revoking the token stops its notifications.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PushDevice {
+    pub apns_token: String,
+    pub name: String,
+    /// `production` or `sandbox` (debug builds from Xcode).
+    pub environment: String,
+}
 
 /// An API token as listed on the dashboard (the token itself is never stored).
 #[derive(Debug, Clone)]
@@ -377,6 +400,21 @@ impl Store {
              FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?1"
         ))?;
         let rows = stmt.query_map([limit as i64], job_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Recent jobs of one conversation (running ones too), newest first.
+    pub fn recent_conversation_jobs(
+        &self,
+        conversation: &str,
+        limit: usize,
+    ) -> Result<Vec<JobRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS}
+             FROM jobs WHERE conversation = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![conversation, limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -712,6 +750,53 @@ impl Store {
         )? > 0)
     }
 
+    /// Registers (or moves) a device for push notifications.
+    pub fn upsert_push_device(&self, token_id: &str, device: &PushDevice) -> Result<()> {
+        let at = now();
+        self.conn().execute(
+            "INSERT INTO push_devices (apns_token, token_id, name, environment, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT (apns_token) DO UPDATE SET token_id = ?2, name = ?3, environment = ?4, updated_at = ?5",
+            params![device.apns_token, token_id, device.name, device.environment, at],
+        )?;
+        Ok(())
+    }
+
+    /// Unregisters a device, if it belongs to `token_id`.
+    pub fn delete_push_device(&self, token_id: &str, apns_token: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM push_devices WHERE apns_token = ?1 AND token_id = ?2",
+            params![apns_token, token_id],
+        )? > 0)
+    }
+
+    /// Forgets a device Apple says is gone (app deleted).
+    pub fn forget_push_device(&self, apns_token: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM push_devices WHERE apns_token = ?1",
+            [apns_token],
+        )?;
+        Ok(())
+    }
+
+    /// Devices whose API token is still valid.
+    pub fn push_devices(&self) -> Result<Vec<PushDevice>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT d.apns_token, d.name, d.environment FROM push_devices d
+             JOIN api_tokens t ON t.id = d.token_id
+             WHERE t.revoked_at IS NULL ORDER BY d.created_at",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PushDevice {
+                apns_token: r.get(0)?,
+                name: r.get(1)?,
+                environment: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn delete_web_session(&self, token_hash: &str) -> Result<()> {
         self.conn().execute(
             "DELETE FROM web_sessions WHERE token_hash = ?1",
@@ -944,6 +1029,68 @@ mod tests {
         assert!(store.revoke_api_token(&id).unwrap());
         assert!(!store.revoke_api_token(&id).unwrap(), "already revoked");
         assert_eq!(store.use_api_token("hash1").unwrap(), None);
+    }
+
+    #[test]
+    fn push_devices_follow_their_token() {
+        let store = Store::open_in_memory().unwrap();
+        let phone = store.create_api_token("iPhone", "h1").unwrap();
+        let other = store.create_api_token("iPad", "h2").unwrap();
+        let device = |t: &str, env: &str| PushDevice {
+            apns_token: t.into(),
+            name: "iPhone".into(),
+            environment: env.into(),
+        };
+        store
+            .upsert_push_device(&phone, &device("aa", "sandbox"))
+            .unwrap();
+        store
+            .upsert_push_device(&phone, &device("aa", "production"))
+            .unwrap();
+        store
+            .upsert_push_device(&other, &device("bb", "production"))
+            .unwrap();
+        let listed = store.push_devices().unwrap();
+        assert_eq!(
+            listed,
+            vec![device("aa", "production"), device("bb", "production")]
+        );
+
+        assert!(
+            !store.delete_push_device(&other, "aa").unwrap(),
+            "not its device"
+        );
+        assert!(store.revoke_api_token(&other).unwrap());
+        assert_eq!(
+            store.push_devices().unwrap(),
+            vec![device("aa", "production")]
+        );
+        store.forget_push_device("aa").unwrap();
+        assert!(store.push_devices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn conversation_jobs_are_filtered() {
+        let s = Store::open_in_memory().unwrap();
+        for (id, conv) in [("a", "api:ios"), ("b", "api"), ("c", "api:ios")] {
+            s.create_job(&NewJob {
+                id,
+                kind: "interactive",
+                source: "api",
+                role: "assistant",
+                prompt: id,
+                conversation: Some(conv),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let ids: Vec<_> = s
+            .recent_conversation_jobs("api:ios", 10)
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
+        assert_eq!(ids, ["c", "a"]);
     }
 
     #[test]

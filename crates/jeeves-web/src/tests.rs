@@ -659,3 +659,176 @@ async fn confirmations_can_be_answered_through_the_api() {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "answered once");
     }
 }
+
+fn delete_req(uri: &str, token: &str) -> HttpRequest<Body> {
+    bearer_req(
+        HttpRequest::builder()
+            .method(Method::DELETE)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap(),
+        token,
+    )
+}
+
+#[derive(Default)]
+struct Recorder(Mutex<Vec<jeeves_core::Notice>>);
+
+impl jeeves_core::Notifier for Recorder {
+    fn notify(&self, notice: jeeves_core::Notice) {
+        self.0.lock().unwrap().push(notice);
+    }
+}
+
+#[tokio::test]
+async fn token_page_offers_a_setup_qr_code() {
+    let app = app(vec![]);
+    let cookie = app.login().await;
+    let page = text(
+        app.send(form(Method::POST, "/tokens", Some(&cookie), "name=iPhone"))
+            .await,
+    )
+    .await;
+    assert!(page.contains("<svg width=\"100%\""), "inline QR code");
+    assert!(!page.contains("<?xml"));
+
+    let mut h = HeaderMap::new();
+    h.insert(header::HOST, HeaderValue::from_static("10.0.0.184:8100"));
+    assert_eq!(
+        connect_url(&h, "jvs_abc").unwrap(),
+        "jeeves://connect?url=http%3A%2F%2F10.0.0.184%3A8100&token=jvs_abc"
+    );
+    h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    assert!(connect_url(&h, "t").unwrap().contains("url=https%3A%2F%2F"));
+}
+
+#[tokio::test]
+async fn devices_register_with_an_api_token() {
+    let app = app(vec![]);
+    let token_id = app
+        .state
+        .store
+        .create_api_token("iPhone", &auth::token_hash("jvs_phone"))
+        .unwrap();
+    let apns = "ab".repeat(32);
+    let body =
+        json!({"apns_token": apns.to_uppercase(), "name": "My iPhone", "environment": "sandbox"});
+
+    let resp = app
+        .send(api("/api/devices", Some(PASSWORD), body.clone()))
+        .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "password callers have no token to tie it to"
+    );
+    let resp = app
+        .send(api(
+            "/api/devices",
+            Some("jvs_phone"),
+            json!({"apns_token": "zz", "name": "x", "environment": "sandbox"}),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = app
+        .send(api(
+            "/api/devices",
+            Some("jvs_phone"),
+            json!({"apns_token": apns, "name": "x", "environment": "prod"}),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let resp = app.send(api("/api/devices", Some("jvs_phone"), body)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let devices = app.state.store.push_devices().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].apns_token, apns, "stored lower-case");
+    assert_eq!(devices[0].environment, "sandbox");
+
+    let resp = app
+        .send(delete_req(&format!("/api/devices/{apns}"), "jvs_phone"))
+        .await;
+    assert_eq!(json_body(resp).await["removed"], true);
+    assert!(app.state.store.push_devices().unwrap().is_empty());
+    let _ = token_id;
+}
+
+#[tokio::test]
+async fn jobs_are_listed_per_conversation() {
+    let app = app(vec![
+        route("interactive"),
+        answer(&"A long answer. ".repeat(40)),
+        route("interactive"),
+        answer("Elsewhere."),
+    ]);
+    let body = json_body(
+        app.send(api(
+            "/api/ask",
+            Some(PASSWORD),
+            json!({"prompt": "first", "conversation": "ios"}),
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(body["status"], "completed");
+    app.send(api("/api/ask", Some(PASSWORD), json!({"prompt": "second"})))
+        .await;
+
+    let all = json_body(
+        app.send(bearer_req(get_req("/api/jobs", None), PASSWORD))
+            .await,
+    )
+    .await;
+    assert_eq!(all["jobs"].as_array().unwrap().len(), 2);
+    assert_eq!(all["jobs"][0]["prompt"], "second", "newest first");
+    let preview = all["jobs"][1]["text"].as_str().unwrap();
+    assert!(
+        preview.ends_with('…') && preview.chars().count() == 241,
+        "{preview}"
+    );
+
+    let ios = json_body(
+        app.send(bearer_req(
+            get_req("/api/jobs?conversation=ios&full=true&limit=5", None),
+            PASSWORD,
+        ))
+        .await,
+    )
+    .await;
+    let jobs = ios["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["prompt"], "first");
+    assert_eq!(jobs[0]["source"], "api");
+    assert!(
+        !jobs[0]["text"].as_str().unwrap().ends_with('…'),
+        "full text"
+    );
+    assert_eq!(jobs[0]["confirmations"], json!([]));
+}
+
+#[tokio::test]
+async fn new_confirmations_are_announced() {
+    let app = app(vec![
+        route("interactive"),
+        unlock_call(),
+        answer("Unlocked."),
+    ]);
+    let recorder = Arc::new(Recorder::default());
+    app.state.confirmations.set_notifier(recorder.clone());
+    app.send(api(
+        "/api/ask",
+        Some(PASSWORD),
+        json!({"prompt": "Unlock the front door"}),
+    ))
+    .await;
+    let notices = recorder.0.lock().unwrap().clone();
+    assert!(
+        matches!(
+            &notices[..],
+            [jeeves_core::Notice::Confirmation { tool, summary, .. }]
+                if tool == "unlock" && summary == "unlock (door: front)"
+        ),
+        "{notices:?}"
+    );
+}

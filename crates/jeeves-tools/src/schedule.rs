@@ -110,8 +110,8 @@ impl Tool for CreateSchedule {
 
     fn description(&self) -> &str {
         "Schedule Jeeves's own work to run later or repeatedly: a morning digest, a weekly check, \
-         a report at a set time. Each run is a job whose answer appears on the dashboard (there are \
-         no push notifications yet). Not for device timing (lights at sunrise): create a Home \
+         a report at a set time. Each run is a job whose answer appears on the dashboard and in the \
+         Jeeves iPhone app, which gets a notification when it finishes. Not for device timing (lights at sunrise): create a Home \
          Assistant automation for that. Kind \"research\" can search the web but can't act; \
          kind \"task\" can use every tool (Home Assistant, ...) but should not read web pages. \
          The prompt must stand on its own: it runs without this conversation. Check next_runs in \

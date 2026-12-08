@@ -220,6 +220,24 @@ fn tool_registry(
     Ok(tools)
 }
 
+/// Push notifications to the iOS app, if the APNs key is configured.
+fn push_notifier(
+    config: &Arc<Config>,
+    store: &Arc<Store>,
+) -> Result<Option<Arc<dyn jeeves_core::Notifier>>> {
+    let Some(apns) = jeeves_push::Apns::from_env(&config.push)? else {
+        tracing::info!("push notifications off (no APNs key configured)");
+        return Ok(None);
+    };
+    tracing::info!(topic = config.push.bundle_id, "push notifications on");
+    Ok(Some(Arc::new(jeeves_push::PushNotifier::new(
+        apns,
+        store.clone(),
+        config.push.clone(),
+        config.chat.confirm_timeout_secs,
+    ))))
+}
+
 async fn serve(config: Config) -> Result<()> {
     let password_var = &config.web.password_env;
     let password = std::env::var(password_var)
@@ -243,14 +261,19 @@ async fn serve(config: Config) -> Result<()> {
     let ha = connect_ha(&config).await?;
     let neutrino = connect_neutrino(&config, &store).await?;
     let schedules = schedules(&config, &store, &ha);
+    let push = push_notifier(&config, &store)?;
     // Each interface passes its own confirmer per job; this default is unused.
-    let agent = Arc::new(Agent::new(
+    let mut agent = Agent::new(
         llm.clone(),
         Arc::new(tool_registry(&ha, &neutrino, &schedules)?),
         store.clone(),
         config.clone(),
         Arc::new(DenyAll),
-    ));
+    );
+    if let Some(push) = &push {
+        agent = agent.with_notifier(push.clone());
+    }
+    let agent = Arc::new(agent);
     let dispatcher = |llm: Arc<dyn jeeves_llm::LlmBackend>| {
         Dispatcher::new(
             agent.clone(),
@@ -263,6 +286,9 @@ async fn serve(config: Config) -> Result<()> {
 
     // Scheduled runs and re-runs ask for confirmation on the dashboard.
     let confirmations: Arc<jeeves_web::confirm::WebConfirmations> = Arc::default();
+    if let Some(push) = push {
+        confirmations.set_notifier(push);
+    }
     let confirmer = Arc::new(jeeves_web::confirm::WebConfirmer {
         confirmations: confirmations.clone(),
         timeout: std::time::Duration::from_secs(config.chat.confirm_timeout_secs),

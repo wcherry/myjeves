@@ -6,3 +6,12 @@
 .DS_Store
 __pycache__/
 .pytest_cache/
+# iOS build output (scripts/run_simulator.sh, xcodebuild -derivedDataPath build)
+/ios/build/
+xcuserdata/
+# APNs auth key (push notifications)
+/apns/
+*.p8
+
+# App Store Connect credentials for scripts/deploy_testflight.sh
+/ios/scripts/.env

@@ -21,6 +21,8 @@ services:
     volumes:
       - ./jeeves.toml:/app/jeeves.toml:ro
       - jeeves-data:/app/data
+      # APNs key for iPhone push notifications (optional; see README).
+      - ./apns:/app/apns:ro
 
   # Speech to text for Assist (Wyoming protocol). In HA: Add integration →
   # Wyoming Protocol, host = this server, port 10300. tiny-int8 is faster,

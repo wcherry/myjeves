@@ -25,6 +25,7 @@ pub struct Config {
     pub home_assistant: HomeAssistantConfig,
     pub scheduler: SchedulerConfig,
     pub neutrino: NeutrinoConfig,
+    pub push: PushConfig,
     /// Matrix channel for `jeeves serve`; absent means no Matrix.
     pub matrix: Option<MatrixConfig>,
 }
@@ -326,6 +327,43 @@ impl Default for HomeAssistantConfig {
             token_env: "JEEVES_HA_TOKEN".into(),
             confirm_entities: Vec::new(),
             index_refresh_secs: 300,
+        }
+    }
+}
+
+/// Push notifications to the iOS app through Apple Push Notification
+/// service. Enabled when the three environment variables are set: the
+/// APNs auth key (`.p8` file) from the Apple Developer account, its key id,
+/// and the team id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PushConfig {
+    /// The app's bundle id (the APNs topic).
+    pub bundle_id: String,
+    /// Environment variable with the path of the `.p8` key file.
+    pub key_file_env: String,
+    /// Environment variable with the key's 10-character id.
+    pub key_id_env: String,
+    /// Environment variable with the Apple Developer team id.
+    pub team_id_env: String,
+    /// Put the answer's first lines in the notification. Off: only "Done:
+    /// <question>" (notification text passes through Apple's servers).
+    pub include_text: bool,
+    /// Interactive jobs are notified only if they ran longer than this
+    /// (quick answers are read in the app); research, scheduled and
+    /// failed jobs always are.
+    pub interactive_after_secs: u64,
+}
+
+impl Default for PushConfig {
+    fn default() -> Self {
+        Self {
+            bundle_id: "dev.williamcherry.jeeves".into(),
+            key_file_env: "JEEVES_APNS_KEY_FILE".into(),
+            key_id_env: "JEEVES_APNS_KEY_ID".into(),
+            team_id_env: "JEEVES_APNS_TEAM_ID".into(),
+            include_text: true,
+            interactive_after_secs: 30,
         }
     }
 }

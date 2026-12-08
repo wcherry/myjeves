@@ -161,7 +161,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 4 ✅ | Scheduler (durable, resumable jobs) + research polish | — |
 | 5 ✅ | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
 | 6 ✅ | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
-| 7 | Mobile app: push, confirmations on the go; then watchers (Gladwell) and coach check-ins, which depend on push | — |
+| 7 (app ✅) | Mobile app: push, confirmations on the go ✅; then watchers (Gladwell) and coach check-ins, which depend on push | — |
 | 8 | MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
 | Later | Mac agent (local model, macOS apps), email, event-driven HA rules, Matrix as an optional channel | — |
 
@@ -226,6 +226,16 @@ One chat or voice request goes through the router and then the agent loop with t
 - Confirmations by voice: `needs_confirmation` replies end in "Allow it?", and HA keeps a conversation open after a question. The agent remembers the pending confirmation per HA conversation id and maps the next utterance to yes, no, or "please say yes or no".
 - Tested against HA 2026.10.2 with `pytest-homeassistant-custom-component` (mocked Jeeves HTTP).
 - Siri: the Shortcut in the README, with `"voice": true`. Away from home both need Tailscale (or the home server's Tailscale address).
+
+### Phase 7 (iPhone app) notes (as built)
+
+- **App:** `ios/`, SwiftUI, iOS 17+, generated from `project.yml` with XcodeGen like the Neutrino apps. Tabs: Ask (conversation `api:ios`, history loaded from `GET /api/jobs?conversation=ios&full=true`), Jobs (all sources), Approvals, Settings. Running jobs are polled every 2–3 s while on screen; everything else comes from push.
+- **Setup:** creating an API token on the dashboard also shows a QR code of `jeeves://connect?url=…&token=…` (inline SVG, so the CSP is unchanged). The Camera app opens the Jeeves app, which asks before connecting. The token lives in the Keychain (after first unlock, this device only, so notification actions work while locked).
+- **Push:** `jeeves-push` talks to APNs over HTTP/2 with an ES256 provider token (`ring`), renewed every 50 minutes. `jeeves_core::Notifier` gets `JobFinished` from the agent and `Confirmation` from the web confirmations. Policy: research, scheduled, failed and slow (> `push.interactive_after_secs`) jobs, and every confirmation. Confirmation pushes expire with the confirmation timeout and have Allow (needs device authentication) / Decline buttons that call `/api/confirmations/{id}` from the background, then post the outcome as a local notification.
+- **Devices** (`push_devices`, migration 0008) belong to the API token that registered them (`POST /api/devices`, API tokens only, not the password); revoking the token stops its pushes, and APNs 410/BadDeviceToken forgets the device. The app reports `sandbox` or `production` from its provisioning profile.
+- **Privacy:** notification text passes through Apple; `push.include_text = false` limits it to the question and the tool name.
+- **Tests:** Rust unit tests (JWT verified against the public key, payload policy, delivery against a fake APNs), Swift unit tests, and an XCUITest that drives connect → ask → approve → background report against a server whose model is a scripted fake (no API spend). Real APNs delivery needs the user's key and a device.
+- Not yet: watchers and coach check-ins (they can now use push), quiet hours (§10.4), a Live Activity for long research.
 
 ## 10. Open questions
 
