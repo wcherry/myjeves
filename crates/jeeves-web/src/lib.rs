@@ -107,14 +107,28 @@ pub async fn serve(state: Arc<AppState>, listen: &str) -> Result<()> {
         .context("web server stopped")
 }
 
+/// No scripts except `views::CLEAR_ASK_SCRIPT`, pinned by its hash.
+fn content_security_policy() -> &'static HeaderValue {
+    static CSP: std::sync::LazyLock<HeaderValue> = std::sync::LazyLock::new(|| {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let hash = base64::engine::general_purpose::STANDARD
+            .encode(Sha256::digest(views::CLEAR_ASK_SCRIPT.as_bytes()));
+        HeaderValue::from_str(&format!(
+            "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; \
+             form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        ))
+        .expect("valid header")
+    });
+    &CSP
+}
+
 async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let h = response.headers_mut();
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-        ),
+        content_security_policy().clone(),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

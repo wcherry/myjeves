@@ -68,6 +68,10 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @State private var chat = ChatModel()
     @State private var draft = ""
+    /// Replaced after each send: a fresh text field. Clearing the old one
+    /// isn't enough, because the keyboard puts back a pending autocorrect
+    /// or predictive suggestion after the text is set to "".
+    @State private var composerID = UUID()
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -130,6 +134,7 @@ struct ChatView: View {
                 .lineLimit(1...5)
                 .focused($focused)
                 .accessibilityIdentifier("ask")
+                .id(composerID)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(.background, in: RoundedRectangle(cornerRadius: 18))
@@ -138,7 +143,12 @@ struct ChatView: View {
                 let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !prompt.isEmpty, let client = model.client else { return }
                 draft = ""
-                Task { await chat.send(prompt, client: client) }
+                composerID = UUID()
+                Task {
+                    // Keep the keyboard up on the new field.
+                    focused = true
+                    await chat.send(prompt, client: client)
+                }
             } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
             }

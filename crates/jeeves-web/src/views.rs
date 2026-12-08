@@ -43,6 +43,12 @@ pre { white-space:pre-wrap; word-break:break-word; background:var(--card); paddi
 .stats { display:flex; gap:1.5rem; flex-wrap:wrap; } .stats div b { display:block; font-size:1.2rem; }
 "#;
 
+/// The only script on the dashboard, allowed by its hash in the
+/// Content-Security-Policy. Going back to a page restores it from the
+/// browser's back-forward cache with the question still typed in the ask box
+/// (`autocomplete="off"` doesn't cover that); this empties the box.
+pub const CLEAR_ASK_SCRIPT: &str = r#"addEventListener("pageshow",function(e){if(e.persisted)document.querySelectorAll('textarea[name="prompt"]').forEach(function(t){t.value=""})})"#;
+
 pub fn layout(title: &str, refresh: bool, logged_in: bool, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
@@ -53,6 +59,7 @@ pub fn layout(title: &str, refresh: bool, logged_in: bool, body: Markup) -> Mark
                 @if refresh { meta http-equiv="refresh" content=(REFRESH_SECS); }
                 title { (title) " · Jeeves" }
                 style { (PreEscaped(CSS)) }
+                script { (PreEscaped(CLEAR_ASK_SCRIPT)) }
             }
             body {
                 header {
@@ -89,8 +96,10 @@ pub fn login(error: bool) -> Markup {
 
 fn ask_form(placeholder: &str) -> Markup {
     html! {
-        form method="post" action="/ask" {
-            textarea name="prompt" placeholder=(placeholder) required {}
+        // autocomplete=off: browsers otherwise put the last question back
+        // when you return to the page (form state restoration).
+        form method="post" action="/ask" autocomplete="off" {
+            textarea name="prompt" placeholder=(placeholder) autocomplete="off" required {}
             div.row {
                 button type="submit" { "Ask" }
                 span.hint { "Reports and plans run in the background. Start with " code { "research:" } " to force that." }

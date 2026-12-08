@@ -832,3 +832,36 @@ async fn new_confirmations_are_announced() {
         "{notices:?}"
     );
 }
+
+#[tokio::test]
+async fn ask_boxes_are_not_restored_by_the_browser() {
+    let app = app(vec![]);
+    let cookie = app.login().await;
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(
+        page.contains(r#"<form method="post" action="/ask" autocomplete="off">"#),
+        "{page}"
+    );
+    assert!(page.contains(r#"autocomplete="off" required></textarea>"#));
+    // The back-forward cache restores typed text anyway: one hash-pinned
+    // script clears it, and the policy allows nothing else.
+    assert!(page.contains(views::CLEAR_ASK_SCRIPT));
+    let resp = app.send(get_req("/", Some(&cookie))).await;
+    let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    // The hash must be of the script exactly as served.
+    let served = page
+        .split("<script>")
+        .nth(1)
+        .and_then(|s| s.split("</script>").next())
+        .unwrap();
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(served.as_bytes()));
+    assert!(
+        csp.contains(&format!("script-src 'sha256-{hash}';")),
+        "{csp}"
+    );
+    assert_eq!(page.matches("<script").count(), 1);
+}

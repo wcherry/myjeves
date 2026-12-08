@@ -68,7 +68,10 @@ final class JeevesUITests: XCTestCase {
         ask("Research a 3 day Malta trip")
         XCTAssertTrue(app.staticTexts["Researching in the background…"].waitForExistence(timeout: 20))
         shot("05-researching")
-        let report = app.buttons["Research report"]
+        // The newest report (a server reused between runs keeps older ones).
+        let reports = app.buttons.matching(identifier: "Research report")
+        let count = reports.count
+        let report = reports.element(boundBy: count)
         XCTAssertTrue(report.waitForExistence(timeout: 30))
         report.tap()
         XCTAssertTrue(app.staticTexts["Malta in 3 days"].waitForExistence(timeout: 10))
