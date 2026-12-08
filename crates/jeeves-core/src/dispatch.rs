@@ -17,6 +17,8 @@ const HISTORY_ANSWER_CHARS: usize = 4000;
 
 #[derive(Debug, Clone)]
 pub struct Ask {
+    /// The user asking; the job and its history are theirs.
+    pub user_id: String,
     pub prompt: String,
     /// Interface name recorded on the job: `web`, `api`, `matrix`, ...
     pub source: String,
@@ -27,6 +29,7 @@ pub struct Ask {
 /// A job to start without routing.
 #[derive(Debug, Clone, Default)]
 pub struct Start {
+    pub user_id: String,
     pub prompt: String,
     pub source: String,
     pub conversation: String,
@@ -78,10 +81,16 @@ impl Dispatcher {
     /// if the job can't be recorded (e.g. a role missing from the config).
     pub async fn dispatch(&self, ask: Ask, confirmer: Arc<dyn Confirmer>) -> Result<Dispatched> {
         let chat = &self.config.chat;
-        let history = self.history(&ask.conversation, chat.history_turns, chat.history_hours);
-        let route = self.router.route(&ask.prompt, &history).await;
+        let history = self.history(
+            &ask.user_id,
+            &ask.conversation,
+            chat.history_turns,
+            chat.history_hours,
+        );
+        let route = self.router.route(&ask.user_id, &ask.prompt, &history).await;
         self.start_with_history(
             Start {
+                user_id: ask.user_id,
                 prompt: route.prompt,
                 source: ask.source,
                 conversation: ask.conversation,
@@ -101,7 +110,7 @@ impl Dispatcher {
         let (turns, hours) = start
             .history
             .unwrap_or((chat.history_turns, chat.history_hours));
-        let history = self.history(&start.conversation, turns, hours);
+        let history = self.history(&start.user_id, &start.conversation, turns, hours);
         self.start_with_history(start, history, confirmer)
     }
 
@@ -127,6 +136,7 @@ impl Dispatcher {
             read_only,
             schedule_id: start.schedule_id,
             retry_of: start.retry_of,
+            user_id: start.user_id,
         })?;
         let job_id = job.job_id.clone();
         let agent = self.agent.clone();
@@ -140,14 +150,14 @@ impl Dispatcher {
     }
 
     /// Recent finished exchanges in the conversation, oldest first.
-    fn history(&self, conversation: &str, turns: usize, hours: u32) -> Vec<Turn> {
+    fn history(&self, user_id: &str, conversation: &str, turns: usize, hours: u32) -> Vec<Turn> {
         if turns == 0 {
             return Vec::new();
         }
         let since = chrono::Utc::now() - chrono::Duration::hours(i64::from(hours));
         match self
             .store
-            .conversation_jobs(conversation, &since.to_rfc3339(), turns)
+            .conversation_jobs(user_id, conversation, &since.to_rfc3339(), turns)
         {
             Ok(jobs) => jobs
                 .into_iter()

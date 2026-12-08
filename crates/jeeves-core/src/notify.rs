@@ -9,6 +9,7 @@ pub enum Notice {
     /// A job ended (completed, failed, ...).
     JobFinished {
         job_id: String,
+        user_id: String,
         kind: JobKind,
         status: String,
         prompt: String,
@@ -23,6 +24,7 @@ pub enum Notice {
     Confirmation {
         id: u64,
         job_id: String,
+        user_id: String,
         tool: String,
         /// "unlock (door: front)".
         summary: String,

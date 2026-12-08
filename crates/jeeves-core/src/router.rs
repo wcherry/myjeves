@@ -53,7 +53,7 @@ impl Router {
 
     /// Routes a message. Never fails: errors are logged and the message is
     /// handled interactively.
-    pub async fn route(&self, text: &str, history: &[Turn]) -> Route {
+    pub async fn route(&self, user_id: &str, text: &str, history: &[Turn]) -> Route {
         let trimmed = text.trim();
         if let Some(rest) = strip_prefix_ci(trimmed, RESEARCH_PREFIX) {
             let prompt = rest.trim().to_string();
@@ -63,7 +63,7 @@ impl Router {
                 prompt,
             };
         }
-        match self.classify(trimmed, history).await {
+        match self.classify(user_id, trimmed, history).await {
             Ok(route) => route,
             Err(e) => {
                 tracing::warn!(error = %format!("{e:#}"), "router failed; handling interactively");
@@ -76,7 +76,7 @@ impl Router {
         }
     }
 
-    async fn classify(&self, text: &str, history: &[Turn]) -> Result<Route> {
+    async fn classify(&self, user_id: &str, text: &str, history: &[Turn]) -> Result<Route> {
         let role_name = &self.config.chat.router_role;
         let role = self
             .config
@@ -125,7 +125,10 @@ impl Router {
 
         let resp = self.llm.create(&request).await.context("router call")?;
         let cost = self.config.pricing.call_cost(&resp.model, &resp.usage);
-        if let Err(e) = self.store.record_llm_call(None, &resp, cost) {
+        if let Err(e) =
+            self.store
+                .record_llm_call(None, Some(user_id).filter(|u| !u.is_empty()), &resp, cost)
+        {
             tracing::error!(error = %e, "could not record router call");
         }
         if resp.stop() != StopReason::EndTurn {
@@ -217,7 +220,7 @@ mod tests {
             r#"{"kind":"research","title":"Malta 10-day trip plan"}"#,
         )));
         let route = r
-            .route("Write a summary of visiting Malta for 10 days", &[])
+            .route("u", "Write a summary of visiting Malta for 10 days", &[])
             .await;
         assert_eq!(route.kind, JobKind::Research);
         assert_eq!(route.title, "Malta 10-day trip plan");
@@ -253,7 +256,7 @@ mod tests {
                 assistant: "welcome".into(),
             },
         ];
-        r.route("and for Gozo?", &history).await;
+        r.route("u", "and for Gozo?", &history).await;
         let text = text_of(&llm.seen.lock().unwrap()[0].messages[0].content);
         assert!(!text.contains("old reply"), "only the last two exchanges");
         assert!(text.contains("User: plan Malta"));
@@ -263,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn prefix_skips_the_model() {
         let (r, llm, _) = router(Ok(answer("unused")));
-        let route = r.route("Research: best ferries to Gozo", &[]).await;
+        let route = r.route("u", "Research: best ferries to Gozo", &[]).await;
         assert_eq!(route.kind, JobKind::Research);
         assert_eq!(route.prompt, "best ferries to Gozo");
         assert!(llm.seen.lock().unwrap().is_empty());
@@ -276,10 +279,10 @@ mod tests {
             kind: "overloaded_error".into(),
             message: "busy".into(),
         }));
-        assert_eq!(r.route("hi", &[]).await.kind, JobKind::Interactive);
+        assert_eq!(r.route("u", "hi", &[]).await.kind, JobKind::Interactive);
 
         let (r, _, _) = router(Ok(answer("not json")));
-        let route = r.route("turn on the lights", &[]).await;
+        let route = r.route("u", "turn on the lights", &[]).await;
         assert_eq!(route.kind, JobKind::Interactive);
         assert_eq!(route.prompt, "turn on the lights");
     }

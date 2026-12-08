@@ -217,6 +217,7 @@ pub fn push_for(notice: &Notice, config: &PushConfig, confirm_timeout_secs: u64)
     match notice {
         Notice::JobFinished {
             job_id,
+            user_id: _,
             kind,
             status,
             prompt,
@@ -258,6 +259,7 @@ pub fn push_for(notice: &Notice, config: &PushConfig, confirm_timeout_secs: u64)
         Notice::Confirmation {
             id,
             job_id,
+            user_id: _,
             tool,
             summary,
         } => {
@@ -364,9 +366,10 @@ impl PushNotifier {
         }
     }
 
-    /// Sends `push` to every device; forgets devices Apple says are gone.
-    pub async fn deliver(apns: &Apns, store: &Store, push: &Push) {
-        let devices = match store.push_devices() {
+    /// Sends `push` to every device of `user_id`; forgets devices Apple
+    /// says are gone.
+    pub async fn deliver(apns: &Apns, store: &Store, user_id: &str, push: &Push) {
+        let devices = match store.push_devices(user_id) {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "listing push devices failed");
@@ -403,9 +406,14 @@ impl Notifier for PushNotifier {
             tracing::warn!("no async runtime; push dropped");
             return;
         };
+        let user_id = match &notice {
+            Notice::JobFinished { user_id, .. } | Notice::Confirmation { user_id, .. } => {
+                user_id.clone()
+            }
+        };
         let apns = self.apns.clone();
         let store = self.store.clone();
-        runtime.spawn(async move { Self::deliver(&apns, &store, &push).await });
+        runtime.spawn(async move { Self::deliver(&apns, &store, &user_id, &push).await });
     }
 }
 

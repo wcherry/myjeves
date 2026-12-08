@@ -182,6 +182,7 @@ fn neutrino(url: &str, token: &str) -> Arc<Neutrino> {
         NeutrinoClient::new(url, token).unwrap(),
         Arc::new(Store::open_in_memory().unwrap()),
         &NeutrinoConfig::default(),
+        "u",
     ))
 }
 

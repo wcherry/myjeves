@@ -141,11 +141,12 @@ impl Scheduler {
     }
 
     /// Starts a run now, whatever the schedule's state ("Run now").
-    pub fn run_now(self: &Arc<Self>, id: &str) -> Result<String> {
+    pub fn run_now(self: &Arc<Self>, user_id: &str, id: &str) -> Result<String> {
         let row = self
             .schedules
             .store()
             .schedule(id)?
+            .filter(|s| s.user_id == user_id)
             .context("no schedule with that id")?;
         if self.running.lock().unwrap().contains(id) {
             anyhow::bail!("a run of this schedule is still going");
@@ -158,6 +159,7 @@ impl Scheduler {
         let id = view.row.id.clone();
         let dispatched = self.dispatcher.start(
             Start {
+                user_id: view.row.user_id.clone(),
                 prompt: scheduled_prompt(view),
                 source: SCHEDULE_SOURCE.into(),
                 conversation: format!("schedule:{id}"),
@@ -245,6 +247,7 @@ impl Scheduler {
             }
             let result = self.dispatcher.start(
                 Start {
+                    user_id: job.user_id.clone(),
                     prompt: job.prompt.clone(),
                     source: job.source.clone(),
                     conversation: job.conversation.clone().unwrap_or_else(|| "web".into()),

@@ -75,6 +75,7 @@ fn bad_keys_are_reported() {
 fn finished(kind: JobKind, status: &str, scheduled: bool, seconds: u64) -> Notice {
     Notice::JobFinished {
         job_id: "job-1".into(),
+        user_id: "u".into(),
         kind,
         status: status.into(),
         prompt: "Plan a weekend in Malta".into(),
@@ -149,6 +150,7 @@ fn confirmations_get_buttons_and_expire() {
     let notice = Notice::Confirmation {
         id: 7,
         job_id: "job-2".into(),
+        user_id: "u".into(),
         tool: "ha_call_service".into(),
         summary: "unlock (door: front)".into(),
     };
@@ -228,7 +230,8 @@ async fn deliveries_reach_devices_and_gone_devices_are_forgotten() {
     )
     .unwrap();
     let store = Store::open_in_memory().unwrap();
-    let token = store.create_api_token("iPhone", "h").unwrap();
+    let user = test_user(&store);
+    let token = store.create_api_token(&user, "iPhone", "h").unwrap();
     for (apns_token, environment) in [
         ("aa", "sandbox"),
         ("gone", "sandbox"),
@@ -249,6 +252,7 @@ async fn deliveries_reach_devices_and_gone_devices_are_forgotten() {
         &Notice::Confirmation {
             id: 3,
             job_id: "j".into(),
+            user_id: "u".into(),
             tool: "unlock".into(),
             summary: "unlock (door: front)".into(),
         },
@@ -257,7 +261,7 @@ async fn deliveries_reach_devices_and_gone_devices_are_forgotten() {
     )
     .unwrap();
 
-    PushNotifier::deliver(&apns, &store, &push).await;
+    PushNotifier::deliver(&apns, &store, &user, &push).await;
 
     let seen = seen.0.lock().unwrap();
     assert_eq!(seen.len(), 3);
@@ -276,7 +280,7 @@ async fn deliveries_reach_devices_and_gone_devices_are_forgotten() {
     assert_eq!(body["confirmation_id"], 3);
 
     let left: Vec<_> = store
-        .push_devices()
+        .push_devices(&user)
         .unwrap()
         .into_iter()
         .map(|d| d.apns_token)
@@ -307,4 +311,16 @@ async fn production_devices_use_the_production_endpoint() {
     };
     assert_eq!(apns.send(&device, &push).await, Delivery::Sent);
     assert_eq!(seen.0.lock().unwrap().len(), 1);
+}
+
+fn test_user(store: &Store) -> String {
+    store
+        .create_user(&jeeves_core::NewUser {
+            username: "ann",
+            display_name: "Ann",
+            role: "user",
+            status: "active",
+            ..Default::default()
+        })
+        .unwrap()
 }

@@ -13,6 +13,23 @@ pub struct ToolContext {
     pub job_id: String,
     /// Where the job came from: `web`, `api`, `cli`, `schedule`, ...
     pub source: String,
+    /// The user the job runs for.
+    pub user_id: String,
+}
+
+/// The tools a user's jobs get (their own Neutrino and email, Home
+/// Assistant if the admin allowed it, ...).
+pub trait ToolSource: Send + Sync {
+    fn tools_for(&self, user_id: &str) -> Result<Arc<ToolRegistry>>;
+}
+
+/// The same tools for everyone (tests, the CLI).
+pub struct SharedTools(pub Arc<ToolRegistry>);
+
+impl ToolSource for SharedTools {
+    fn tools_for(&self, _user_id: &str) -> Result<Arc<ToolRegistry>> {
+        Ok(self.0.clone())
+    }
 }
 
 /// A client-side tool the model can call. Results are plain text (usually

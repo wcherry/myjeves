@@ -181,6 +181,8 @@ impl Confirmer for ChatConfirmer {
 }
 
 pub struct ChatService {
+    /// The account a chat channel acts for (one per channel).
+    user_id: String,
     dispatcher: Dispatcher,
     config: Arc<Config>,
     sink: Arc<dyn ChatSink>,
@@ -188,8 +190,14 @@ pub struct ChatService {
 }
 
 impl ChatService {
-    pub fn new(dispatcher: Dispatcher, config: Arc<Config>, sink: Arc<dyn ChatSink>) -> Arc<Self> {
+    pub fn new(
+        user_id: String,
+        dispatcher: Dispatcher,
+        config: Arc<Config>,
+        sink: Arc<dyn ChatSink>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            user_id,
             dispatcher,
             config,
             sink,
@@ -226,6 +234,7 @@ impl ChatService {
             timeout: Duration::from_secs(self.config.chat.confirm_timeout_secs),
         });
         let ask = Ask {
+            user_id: self.user_id.clone(),
             prompt: msg.text.clone(),
             source: msg.source.clone(),
             conversation: msg.conversation.clone(),

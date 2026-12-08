@@ -175,7 +175,7 @@ fn harness_with(config: Config, responses: Vec<Value>) -> Harness {
     let router = Router::new(llm.clone(), store.clone(), config.clone());
     let dispatcher = Dispatcher::new(agent, router, store.clone(), config.clone());
     let sink = Arc::new(RecordingSink::default());
-    let chat = ChatService::new(dispatcher, config, sink.clone());
+    let chat = ChatService::new(String::new(), dispatcher, config, sink.clone());
     Harness {
         chat,
         llm,
@@ -216,7 +216,7 @@ async fn interactive_reply_goes_to_the_message() {
     let reqs = h.llm.requests.lock().unwrap();
     assert_eq!(reqs[0].model, "claude-haiku-5-5", "router first");
     assert_eq!(reqs[1].model, "claude-sonnet-5-5");
-    let job = &h.store.recent_jobs(1).unwrap()[0];
+    let job = &h.store.recent_jobs("", 1).unwrap()[0];
     assert_eq!(
         (
             job.kind.as_str(),
@@ -254,7 +254,7 @@ async fn research_acks_then_reports_read_only() {
         "research gets read-only tools"
     );
     assert!(offered.contains(&"web_search"));
-    let job = &h.store.recent_jobs(1).unwrap()[0];
+    let job = &h.store.recent_jobs("", 1).unwrap()[0];
     assert_eq!(
         (job.kind.as_str(), job.role.as_str()),
         ("research", "research")
@@ -304,7 +304,7 @@ async fn reaction_approves_a_confirmation() {
         h.sink.sent().last().unwrap().text,
         "The front door is unlocked."
     );
-    let audit = h.store.audit_entries(None, 1).unwrap();
+    let audit = h.store.audit_entries(None, None, 1).unwrap();
     assert_eq!(audit[0].entry.decision.as_deref(), Some("confirmed"));
 }
 
@@ -322,7 +322,7 @@ async fn text_reply_declines_without_routing() {
 
     assert_eq!(h.lock.calls.load(Ordering::SeqCst), 0);
     assert_eq!(h.llm.requests.lock().unwrap().len(), 3);
-    let audit = h.store.audit_entries(None, 1).unwrap();
+    let audit = h.store.audit_entries(None, None, 1).unwrap();
     assert_eq!(audit[0].entry.decision.as_deref(), Some("declined"));
 }
 

@@ -16,6 +16,10 @@ use tower::ServiceExt;
 use super::*;
 
 const PASSWORD: &str = "correct horse battery staple";
+const ADMIN_PASSWORD: &str = "admin horse battery staple";
+/// Ann's API token.
+const TOKEN: &str = "jvs_ann_phone";
+const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 
 #[derive(Default)]
 struct ScriptedLlm {
@@ -85,6 +89,22 @@ struct App {
     router: Router,
     state: Arc<AppState>,
     unlock: Arc<Unlock>,
+    /// Ann, the user most tests act as.
+    user: String,
+}
+
+fn add_user(store: &Store, username: &str, password: &str, role: &str) -> String {
+    let hash = jeeves_core::accounts::hash_password(password).unwrap();
+    store
+        .create_user(&jeeves_core::NewUser {
+            username,
+            display_name: &username.to_uppercase(),
+            password_hash: Some(&hash),
+            role,
+            status: "active",
+            ..Default::default()
+        })
+        .unwrap()
 }
 
 fn app(responses: Vec<Value>) -> App {
@@ -116,18 +136,30 @@ fn app(responses: Vec<Value>) -> App {
         dispatcher.clone(),
         Arc::new(DenyAll),
     ));
+    let user = add_user(&store, "ann", PASSWORD, "user");
+    add_user(&store, "root", ADMIN_PASSWORD, "admin");
+    store
+        .create_api_token(&user, "phone", &auth::token_hash(TOKEN))
+        .unwrap();
+    let secrets = Arc::new(jeeves_core::Secrets::new(
+        store.clone(),
+        Some(jeeves_core::SecretBox::new(KEY).unwrap()),
+    ));
     let state = Arc::new(AppState {
         dispatcher,
         store,
         config,
         confirmations: Arc::default(),
-        password: Password::new(PASSWORD).unwrap(),
         scheduler: Some(scheduler),
+        secrets,
+        checker: None,
+        limiter: auth::RateLimiter::default(),
     });
     App {
         router: super::router(state.clone()),
         state,
         unlock,
+        user,
     }
 }
 
@@ -137,17 +169,23 @@ impl App {
     }
 
     async fn login(&self) -> String {
+        self.login_as("ann", PASSWORD).await
+    }
+
+    async fn login_as(&self, username: &str, password: &str) -> String {
         let resp = self
             .send(form(
                 Method::POST,
                 "/login",
                 None,
-                &format!("password={}", PASSWORD.replace(' ', "+")),
+                &format!(
+                    "username={username}&password={}",
+                    password.replace(' ', "+")
+                ),
             ))
             .await;
-        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-        let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
-        cookie.split(';').next().unwrap().to_string()
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "login as {username}");
+        cookie_of(&resp)
     }
 
     async fn wait_for_job(&self, id: &str) -> jeeves_core::store::JobRow {
@@ -163,7 +201,7 @@ impl App {
 
     async fn wait_for_confirmation(&self) -> u64 {
         for _ in 0..200 {
-            if let Some(p) = self.state.confirmations.list().first() {
+            if let Some(p) = self.state.confirmations.list(&self.user).first() {
                 return p.id;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -210,6 +248,11 @@ async fn text(resp: Response) -> String {
         .await
         .unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn cookie_of(resp: &Response) -> String {
+    let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
+    cookie.split(';').next().unwrap().to_string()
 }
 
 fn location(resp: &Response) -> String {
@@ -261,10 +304,24 @@ async fn everything_but_health_and_login_needs_auth() {
 async fn login_logout_and_headers() {
     let app = app(vec![]);
     let resp = app
-        .send(form(Method::POST, "/login", None, "password=nope"))
+        .send(form(
+            Method::POST,
+            "/login",
+            None,
+            "username=ann&password=nope",
+        ))
         .await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    assert!(text(resp).await.contains("Wrong password"));
+    assert!(text(resp).await.contains("Wrong username or password"));
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/login",
+            None,
+            "username=nobody&password=whatever+it+is",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
     let cookie = app.login().await;
     let resp = app.send(get_req("/", Some(&cookie))).await;
@@ -412,7 +469,7 @@ async fn api_ask_interactive_and_research() {
     let resp = app
         .send(api(
             "/api/ask",
-            Some(PASSWORD),
+            Some(TOKEN),
             json!({"prompt": "What time is it?"}),
         ))
         .await;
@@ -425,7 +482,7 @@ async fn api_ask_interactive_and_research() {
     let resp = app
         .send(api(
             "/api/ask",
-            Some(PASSWORD),
+            Some(TOKEN),
             json!({"prompt": "Plan Malta", "conversation": "siri"}),
         ))
         .await;
@@ -447,14 +504,14 @@ async fn api_ask_interactive_and_research() {
     let mut req = get_req(&format!("/api/jobs/{id}"), None);
     req.headers_mut().insert(
         header::AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {PASSWORD}")).unwrap(),
+        HeaderValue::from_str(&format!("Bearer {TOKEN}")).unwrap(),
     );
     let body: Value = serde_json::from_str(&text(app.send(req).await).await).unwrap();
     assert_eq!(body["status"], "completed");
     assert_eq!(body["text"], "# Malta report");
 
     let resp = app
-        .send(api("/api/ask", Some(PASSWORD), json!({"prompt": "  "})))
+        .send(api("/api/ask", Some(TOKEN), json!({"prompt": "  "})))
         .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
@@ -468,16 +525,19 @@ async fn schedules_are_listed_and_managed() {
 
     let schedules = app.state.scheduler.as_ref().unwrap().schedules().clone();
     let id = schedules
-        .create(NewSchedule {
-            title: "Morning <digest>".into(),
-            prompt: "Summarise the printer".into(),
-            kind: JobKind::Interactive,
-            spec: Spec::Cron {
-                cron: "0 7 * * *".into(),
+        .create(
+            &app.user,
+            NewSchedule {
+                title: "Morning <digest>".into(),
+                prompt: "Summarise the printer".into(),
+                kind: JobKind::Interactive,
+                spec: Spec::Cron {
+                    cron: "0 7 * * *".into(),
+                },
+                catch_up: true,
+                created_by_job: None,
             },
-            catch_up: true,
-            created_by_job: None,
-        })
+        )
         .await
         .unwrap()
         .row
@@ -496,7 +556,7 @@ async fn schedules_are_listed_and_managed() {
         ))
         .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    assert!(!schedules.get(&id).unwrap().unwrap().row.enabled);
+    assert!(!schedules.get(&app.user, &id).unwrap().unwrap().row.enabled);
     let page = text(app.send(get_req("/", Some(&cookie))).await).await;
     assert!(page.contains("paused") && page.contains(&format!("/schedules/{id}/resume")));
 
@@ -529,7 +589,7 @@ async fn schedules_are_listed_and_managed() {
         ))
         .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    assert!(schedules.list().unwrap().is_empty());
+    assert!(schedules.list(&app.user).unwrap().is_empty());
     let resp = app
         .send(form(
             Method::POST,
@@ -585,13 +645,10 @@ async fn api_tokens_work_for_the_api_only_and_can_be_revoked() {
     assert_eq!(json_body(resp).await["text"], "Hello.");
     let resp = app.send(bearer_req(get_req("/", None), &token)).await;
     assert_eq!(location(&resp), "/login", "tokens don't open pages");
-    assert!(
-        app.state.store.api_tokens().unwrap()[0]
-            .last_used_at
-            .is_some()
-    );
-
-    let id = app.state.store.api_tokens().unwrap()[0].id.clone();
+    let mine = app.state.store.api_tokens(&app.user).unwrap();
+    let made = mine.iter().find(|t| t.name == "iPhone Shortcut").unwrap();
+    assert!(made.last_used_at.is_some());
+    let id = made.id.clone();
     let resp = app
         .send(form(
             Method::POST,
@@ -623,7 +680,7 @@ async fn confirmations_can_be_answered_through_the_api() {
         let resp = app
             .send(api(
                 "/api/ask",
-                Some(PASSWORD),
+                Some(TOKEN),
                 json!({"prompt": "Unlock the front door"}),
             ))
             .await;
@@ -637,7 +694,7 @@ async fn confirmations_can_be_answered_through_the_api() {
         let id = body["confirmation"]["id"].as_u64().unwrap();
 
         let listed = json_body(
-            app.send(bearer_req(get_req("/api/confirmations", None), PASSWORD))
+            app.send(bearer_req(get_req("/api/confirmations", None), TOKEN))
                 .await,
         )
         .await;
@@ -645,7 +702,7 @@ async fn confirmations_can_be_answered_through_the_api() {
 
         let uri = format!("/api/confirmations/{id}");
         let body = json_body(
-            app.send(api(&uri, Some(PASSWORD), json!({"allow": allow})))
+            app.send(api(&uri, Some(TOKEN), json!({"allow": allow})))
                 .await,
         )
         .await;
@@ -654,7 +711,7 @@ async fn confirmations_can_be_answered_through_the_api() {
         assert_eq!(app.unlock.0.load(Ordering::SeqCst), usize::from(allow));
 
         let resp = app
-            .send(api(&uri, Some(PASSWORD), json!({"allow": true})))
+            .send(api(&uri, Some(TOKEN), json!({"allow": true})))
             .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "answered once");
     }
@@ -708,19 +765,21 @@ async fn devices_register_with_an_api_token() {
     let token_id = app
         .state
         .store
-        .create_api_token("iPhone", &auth::token_hash("jvs_phone"))
+        .create_api_token(&app.user, "iPhone", &auth::token_hash("jvs_phone"))
         .unwrap();
     let apns = "ab".repeat(32);
     let body =
         json!({"apns_token": apns.to_uppercase(), "name": "My iPhone", "environment": "sandbox"});
 
-    let resp = app
-        .send(api("/api/devices", Some(PASSWORD), body.clone()))
-        .await;
+    let cookie = app.login().await;
+    let mut req = api("/api/devices", None, body.clone());
+    req.headers_mut()
+        .insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    let resp = app.send(req).await;
     assert_eq!(
         resp.status(),
         StatusCode::FORBIDDEN,
-        "password callers have no token to tie it to"
+        "browser sessions have no token to tie it to"
     );
     let resp = app
         .send(api(
@@ -741,7 +800,7 @@ async fn devices_register_with_an_api_token() {
 
     let resp = app.send(api("/api/devices", Some("jvs_phone"), body)).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let devices = app.state.store.push_devices().unwrap();
+    let devices = app.state.store.push_devices(&app.user).unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].apns_token, apns, "stored lower-case");
     assert_eq!(devices[0].environment, "sandbox");
@@ -750,7 +809,7 @@ async fn devices_register_with_an_api_token() {
         .send(delete_req(&format!("/api/devices/{apns}"), "jvs_phone"))
         .await;
     assert_eq!(json_body(resp).await["removed"], true);
-    assert!(app.state.store.push_devices().unwrap().is_empty());
+    assert!(app.state.store.push_devices(&app.user).unwrap().is_empty());
     let _ = token_id;
 }
 
@@ -765,18 +824,18 @@ async fn jobs_are_listed_per_conversation() {
     let body = json_body(
         app.send(api(
             "/api/ask",
-            Some(PASSWORD),
+            Some(TOKEN),
             json!({"prompt": "first", "conversation": "ios"}),
         ))
         .await,
     )
     .await;
     assert_eq!(body["status"], "completed");
-    app.send(api("/api/ask", Some(PASSWORD), json!({"prompt": "second"})))
+    app.send(api("/api/ask", Some(TOKEN), json!({"prompt": "second"})))
         .await;
 
     let all = json_body(
-        app.send(bearer_req(get_req("/api/jobs", None), PASSWORD))
+        app.send(bearer_req(get_req("/api/jobs", None), TOKEN))
             .await,
     )
     .await;
@@ -791,7 +850,7 @@ async fn jobs_are_listed_per_conversation() {
     let ios = json_body(
         app.send(bearer_req(
             get_req("/api/jobs?conversation=ios&full=true&limit=5", None),
-            PASSWORD,
+            TOKEN,
         ))
         .await,
     )
@@ -818,7 +877,7 @@ async fn new_confirmations_are_announced() {
     app.state.confirmations.set_notifier(recorder.clone());
     app.send(api(
         "/api/ask",
-        Some(PASSWORD),
+        Some(TOKEN),
         json!({"prompt": "Unlock the front door"}),
     ))
     .await;
@@ -864,4 +923,526 @@ async fn ask_boxes_are_not_restored_by_the_browser() {
         "{csp}"
     );
     assert_eq!(page.matches("<script").count(), 1);
+}
+
+// ---- accounts ----
+
+fn link_from(page: &str) -> String {
+    let url = page
+        .split("<pre>")
+        .nth(1)
+        .and_then(|s| s.split("</pre>").next())
+        .unwrap();
+    url.strip_prefix("http://jeeves.lan:8080")
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn users_only_see_their_own_things() {
+    let app = app(vec![
+        route("interactive"),
+        unlock_call(),
+        answer("Unlocked."),
+    ]);
+    let bob_id = add_user(&app.state.store, "bob", "bob's long password", "user");
+    let ann = app.login().await;
+    let bob = app.login_as("bob", "bob's long password").await;
+
+    // Ann asks; her job waits for her OK.
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/ask",
+            Some(&ann),
+            "prompt=unlock+the+door",
+        ))
+        .await;
+    let job_url = location(&resp);
+    let job_id = job_url.strip_prefix("/jobs/").unwrap().to_string();
+    let confirmation = app.wait_for_confirmation().await;
+
+    // Bob sees none of it, on pages or the API.
+    assert_eq!(
+        app.send(get_req(&job_url, Some(&bob))).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let home = text(app.send(get_req("/", Some(&bob))).await).await;
+    assert!(!home.contains(&job_id) && !home.contains("Waiting for you"));
+    let audit = text(app.send(get_req("/audit", Some(&bob))).await).await;
+    assert!(!audit.contains(&job_id));
+    let bob_token = "jvs_bob_phone";
+    app.state
+        .store
+        .create_api_token(&bob_id, "phone", &auth::token_hash(bob_token))
+        .unwrap();
+    let resp = app
+        .send(bearer_req(
+            get_req(&format!("/api/jobs/{job_id}"), None),
+            bob_token,
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let jobs = json_body(
+        app.send(bearer_req(get_req("/api/jobs", None), bob_token))
+            .await,
+    )
+    .await;
+    assert_eq!(jobs["jobs"], json!([]));
+    let listed = json_body(
+        app.send(bearer_req(get_req("/api/confirmations", None), bob_token))
+            .await,
+    )
+    .await;
+    assert_eq!(listed["confirmations"], json!([]));
+
+    // Bob can't answer Ann's confirmation.
+    let resp = app
+        .send(api(
+            &format!("/api/confirmations/{confirmation}"),
+            Some(bob_token),
+            json!({"allow": true}),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let page = text(
+        app.send(form(
+            Method::POST,
+            &format!("/confirm/{confirmation}"),
+            Some(&bob),
+            "decision=allow",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("Already answered"));
+    assert_eq!(app.unlock.0.load(Ordering::SeqCst), 0);
+
+    // Nor revoke Ann's tokens.
+    let ann_token = app.state.store.api_tokens(&app.user).unwrap()[0].id.clone();
+    app.send(form(
+        Method::POST,
+        &format!("/tokens/{ann_token}/revoke"),
+        Some(&bob),
+        "",
+    ))
+    .await;
+    assert!(
+        app.state.store.api_tokens(&app.user).unwrap()[0]
+            .revoked_at
+            .is_none()
+    );
+
+    // Ann answers; the job is hers.
+    app.send(form(
+        Method::POST,
+        &format!("/confirm/{confirmation}"),
+        Some(&ann),
+        "decision=allow",
+    ))
+    .await;
+    let job = app.wait_for_job(&job_id).await;
+    assert_eq!(job.user_id, app.user);
+    assert_eq!(app.unlock.0.load(Ordering::SeqCst), 1);
+
+    let me = json_body(
+        app.send(bearer_req(get_req("/api/me", None), bob_token))
+            .await,
+    )
+    .await;
+    assert_eq!(me["username"], "bob");
+}
+
+#[tokio::test]
+async fn schedules_belong_to_their_owner() {
+    let app = app(vec![]);
+    add_user(&app.state.store, "bob", "bob's long password", "user");
+    let bob = app.login_as("bob", "bob's long password").await;
+    let schedules = app.state.scheduler.as_ref().unwrap().schedules().clone();
+    let id = schedules
+        .create(
+            &app.user,
+            NewSchedule {
+                title: "Ann's digest".into(),
+                prompt: "x".into(),
+                kind: JobKind::Interactive,
+                spec: Spec::Every { minutes: 120 },
+                catch_up: true,
+                created_by_job: None,
+            },
+        )
+        .await
+        .unwrap()
+        .row
+        .id;
+    let page = text(app.send(get_req("/", Some(&bob))).await).await;
+    assert!(!page.contains("Ann's digest"));
+    for action in ["pause", "run", "delete"] {
+        let resp = app
+            .send(form(
+                Method::POST,
+                &format!("/schedules/{id}/{action}"),
+                Some(&bob),
+                "",
+            ))
+            .await;
+        assert_ne!(resp.status(), StatusCode::SEE_OTHER, "{action}");
+    }
+    let row = schedules.get(&app.user, &id).unwrap().unwrap().row;
+    assert!(row.enabled && row.last_job_id.is_none());
+}
+
+#[tokio::test]
+async fn the_admin_only_manages_accounts() {
+    let app = app(vec![]);
+    let admin = app.login_as("root", ADMIN_PASSWORD).await;
+    let ann = app.login().await;
+
+    // The admin lands on /admin and can't use the user side.
+    let resp = app.send(get_req("/", Some(&admin))).await;
+    assert_eq!(location(&resp), "/admin");
+    for path in ["/audit", "/settings", "/tokens", "/api/jobs"] {
+        let resp = app.send(get_req(path, Some(&admin))).await;
+        assert!(
+            resp.status() == StatusCode::SEE_OTHER || resp.status() == StatusCode::FORBIDDEN,
+            "{path}: {}",
+            resp.status()
+        );
+    }
+    let resp = app
+        .send(form(Method::POST, "/ask", Some(&admin), "prompt=hi"))
+        .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Users can't open the admin pages.
+    assert_eq!(
+        app.send(get_req("/admin", Some(&ann))).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/admin/users/{}/ha-on", app.user),
+            Some(&ann),
+            "",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Ann's credentials never reach the admin's pages.
+    app.state
+        .secrets
+        .update(&app.user, |s| {
+            s.neutrino = Some(jeeves_core::NeutrinoCreds {
+                url: "https://n.example".into(),
+                token: "ntp_TOPSECRET".into(),
+            })
+        })
+        .unwrap();
+    let page = text(app.send(get_req("/admin", Some(&admin))).await).await;
+    assert!(page.contains("ann") && !page.contains("ntp_TOPSECRET") && !page.contains("n.example"));
+
+    // Switching Home Assistant on and off.
+    app.send(form(
+        Method::POST,
+        &format!("/admin/users/{}/ha-on", app.user),
+        Some(&admin),
+        "",
+    ))
+    .await;
+    assert!(app.state.store.user(&app.user).unwrap().unwrap().ha_allowed);
+
+    // Disabling signs Ann out and stops her token.
+    app.send(form(
+        Method::POST,
+        &format!("/admin/users/{}/disable", app.user),
+        Some(&admin),
+        "",
+    ))
+    .await;
+    assert_eq!(
+        location(&app.send(get_req("/", Some(&ann))).await),
+        "/login"
+    );
+    let resp = app
+        .send(api("/api/ask", Some(TOKEN), json!({"prompt": "hi"})))
+        .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/login",
+            None,
+            &format!("username=ann&password={}", PASSWORD.replace(' ', "+")),
+        ))
+        .await;
+    assert!(text(resp).await.contains("disabled"));
+}
+
+#[tokio::test]
+async fn invites_and_resets() {
+    let app = app(vec![]);
+    let admin = app.login_as("root", ADMIN_PASSWORD).await;
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/admin/invite",
+            Some(&admin),
+            "username=carol&display_name=Carol&ha=on",
+        ))
+        .await,
+    )
+    .await;
+    let link = link_from(&page);
+    assert!(link.starts_with("/invite/"));
+    let carol = app.state.store.user_by_name("carol").unwrap().unwrap();
+    assert_eq!((carol.status.as_str(), carol.ha_allowed), ("invited", true));
+
+    let page = text(app.send(get_req(&link, None)).await).await;
+    assert!(page.contains("carol") && page.contains("Choose a password"));
+    let resp = app
+        .send(form(
+            Method::POST,
+            &link,
+            None,
+            "password=long+enough+pass&password2=different+password",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = app
+        .send(form(
+            Method::POST,
+            &link,
+            None,
+            "password=carol+long+password&password2=carol+long+password",
+        ))
+        .await;
+    assert_eq!(location(&resp), "/", "logged straight in");
+    let carol_cookie = cookie_of(&resp);
+    assert_eq!(
+        app.send(get_req("/", Some(&carol_cookie))).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.send(get_req(&link, None)).await.status(),
+        StatusCode::NOT_FOUND,
+        "used once"
+    );
+    app.login_as("carol", "carol long password").await;
+
+    // A reset link sets a new password and ends old sessions.
+    let page = text(
+        app.send(form(
+            Method::POST,
+            &format!("/admin/users/{}/reset", carol.id),
+            Some(&admin),
+            "",
+        ))
+        .await,
+    )
+    .await;
+    let reset = link_from(&page);
+    assert!(
+        text(app.send(get_req(&reset, None)).await)
+            .await
+            .contains("new password")
+    );
+    app.send(form(
+        Method::POST,
+        &reset,
+        None,
+        "password=carol+newer+password&password2=carol+newer+password",
+    ))
+    .await;
+    assert_eq!(
+        location(&app.send(get_req("/", Some(&carol_cookie))).await),
+        "/login"
+    );
+    app.login_as("carol", "carol newer password").await;
+}
+
+#[tokio::test]
+async fn access_requests_wait_for_approval() {
+    let app = app(vec![]);
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/request-access",
+            None,
+            "username=Dave&display_name=Dave&password=short&note=hi",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/request-access",
+            None,
+            "username=ann&display_name=Ann+2&password=another+long+one",
+        ))
+        .await;
+    assert!(text(resp).await.contains("taken"));
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/request-access",
+            None,
+            "username=Dave&display_name=Dave+%3Cb%3E&password=dave+long+password&note=from+book+club",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let dave = app.state.store.user_by_name("dave").unwrap().unwrap();
+    assert_eq!(dave.status, "pending");
+
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/login",
+            None,
+            "username=dave&password=dave+long+password",
+        ))
+        .await;
+    assert!(text(resp).await.contains("waiting for the admin"));
+
+    let admin = app.login_as("root", ADMIN_PASSWORD).await;
+    let page = text(app.send(get_req("/admin", Some(&admin))).await).await;
+    assert!(page.contains("Asking for access") && page.contains("from book club"));
+    assert!(page.contains("Dave &lt;b&gt;"), "escaped");
+    app.send(form(
+        Method::POST,
+        &format!("/admin/users/{}/approve", dave.id),
+        Some(&admin),
+        "",
+    ))
+    .await;
+    app.login_as("dave", "dave long password").await;
+
+    // Refusing deletes the request.
+    app.send(form(
+        Method::POST,
+        "/request-access",
+        None,
+        "username=eve&display_name=Eve&password=eve+long+password",
+    ))
+    .await;
+    let eve = app.state.store.user_by_name("eve").unwrap().unwrap();
+    app.send(form(
+        Method::POST,
+        &format!("/admin/users/{}/refuse", eve.id),
+        Some(&admin),
+        "",
+    ))
+    .await;
+    assert!(app.state.store.user_by_name("eve").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn too_many_public_posts_are_refused() {
+    let app = app(vec![]);
+    // Bad requests count too (and are quick: failed logins sleep).
+    let bad = "username=X&display_name=x&password=short";
+    for _ in 0..20 {
+        let resp = app
+            .send(form(Method::POST, "/request-access", None, bad))
+            .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+    for path in ["/request-access", "/login"] {
+        let resp = app.send(form(Method::POST, path, None, bad)).await;
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+    // Pages still load.
+    assert_eq!(
+        app.send(get_req("/login", None)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn settings_store_credentials_without_showing_them() {
+    let app = app(vec![]);
+    let ann = app.login().await;
+    let page = text(app.send(get_req("/settings", Some(&ann))).await).await;
+    assert!(page.contains("Off. The admin decides"));
+
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/neutrino",
+            Some(&ann),
+            "url=https%3A%2F%2Fn.example%2F&token=ntp_TOPSECRET",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("Neutrino saved") && page.contains("https://n.example"));
+    assert!(!page.contains("ntp_TOPSECRET"));
+
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email",
+            Some(&ann),
+            "name=gmail&host=imap.gmail.com&port=&username=ann%40gmail.com&password=abcd+efgh+ijkl+mnop&mailboxes=",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("gmail saved") && page.contains("ann@gmail.com"));
+    assert!(!page.contains("abcd") && !page.contains("abcdefghijklmnop"));
+    let page = text(app.send(get_req("/settings", Some(&ann))).await).await;
+    assert!(!page.contains("TOPSECRET") && !page.contains("abcdefghijklmnop"));
+
+    let stored = app.state.secrets.load(&app.user).unwrap();
+    assert_eq!(
+        stored.email[0].password, "abcdefghijklmnop",
+        "spaces dropped"
+    );
+    assert_eq!(stored.email[0].mailboxes, ["INBOX"]);
+    assert_eq!(stored.email[0].port, 993);
+    let (blob, _) = app.state.store.user_secret(&app.user).unwrap().unwrap();
+    assert!(!String::from_utf8_lossy(&blob).contains("TOPSECRET"));
+
+    // Bad input isn't saved; a duplicate name is refused.
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email",
+            Some(&ann),
+            "name=gmail&host=imap.gmail.com&username=x&password=y",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("already an account named gmail"));
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email",
+            Some(&ann),
+            "name=work&host=evil%20host&username=x&password=y",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("IMAP server"));
+
+    app.send(form(
+        Method::POST,
+        "/settings/email/gmail/remove",
+        Some(&ann),
+        "",
+    ))
+    .await;
+    app.send(form(
+        Method::POST,
+        "/settings/neutrino/remove",
+        Some(&ann),
+        "",
+    ))
+    .await;
+    assert_eq!(
+        app.state.secrets.load(&app.user).unwrap(),
+        jeeves_core::UserSecrets::default()
+    );
 }

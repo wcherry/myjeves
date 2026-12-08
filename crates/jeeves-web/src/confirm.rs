@@ -15,6 +15,8 @@ use tokio::sync::oneshot;
 pub struct PendingView {
     pub id: u64,
     pub job_id: String,
+    /// The job's user: the only one who sees and answers it.
+    pub user_id: String,
     pub tool: String,
     pub class: String,
     pub input: String,
@@ -54,6 +56,7 @@ impl WebConfirmations {
         let view = PendingView {
             id,
             job_id: request.job_id.clone(),
+            user_id: request.user_id.clone(),
             tool: request.tool.clone(),
             class: request.class.as_str().replace('_', " "),
             input,
@@ -63,6 +66,7 @@ impl WebConfirmations {
         let notice = Notice::Confirmation {
             id,
             job_id: view.job_id.clone(),
+            user_id: view.user_id.clone(),
             tool: view.tool.clone(),
             summary: view.summary.clone(),
         };
@@ -74,22 +78,35 @@ impl WebConfirmations {
         (id, rx)
     }
 
-    /// All pending confirmations, oldest first.
-    pub fn list(&self) -> Vec<PendingView> {
-        self.lock().values().map(|p| p.view.clone()).collect()
-    }
-
-    pub fn for_job(&self, job_id: &str) -> Vec<PendingView> {
-        self.list()
-            .into_iter()
-            .filter(|p| p.job_id == job_id)
+    /// A user's pending confirmations, oldest first.
+    pub fn list(&self, user_id: &str) -> Vec<PendingView> {
+        self.lock()
+            .values()
+            .filter(|p| p.view.user_id == user_id)
+            .map(|p| p.view.clone())
             .collect()
     }
 
-    /// Answers a confirmation. Returns its job id, or `None` if it no longer
-    /// exists (answered, expired, or the job ended).
-    pub fn answer(&self, id: u64, allow: bool) -> Option<String> {
-        let pending = self.lock().remove(&id)?;
+    /// A job's pending confirmations (check the job's owner first).
+    pub fn for_job(&self, job_id: &str) -> Vec<PendingView> {
+        self.lock()
+            .values()
+            .filter(|p| p.view.job_id == job_id)
+            .map(|p| p.view.clone())
+            .collect()
+    }
+
+    /// Answers one of `user_id`'s confirmations. Returns its job id, or
+    /// `None` if they have no such confirmation (answered, expired, the job
+    /// ended, or someone else's).
+    pub fn answer(&self, user_id: &str, id: u64, allow: bool) -> Option<String> {
+        let pending = {
+            let mut map = self.lock();
+            if map.get(&id)?.view.user_id != user_id {
+                return None;
+            }
+            map.remove(&id)?
+        };
         pending
             .answer
             .send(allow)
@@ -178,6 +195,7 @@ mod tests {
     fn request(job: &str) -> ConfirmRequest {
         ConfirmRequest {
             job_id: job.into(),
+            user_id: "ann".into(),
             tool: "unlock".into(),
             class: ToolClass::Sensitive,
             input: json!({"entity": "lock.front_door"}),
@@ -186,7 +204,7 @@ mod tests {
 
     async fn wait_for_pending(c: &WebConfirmations) -> PendingView {
         for _ in 0..100 {
-            if let Some(p) = c.list().into_iter().next() {
+            if let Some(p) = c.list("ann").into_iter().next() {
                 return p;
             }
             tokio::task::yield_now().await;
@@ -210,14 +228,20 @@ mod tests {
             assert_eq!(confirmations.for_job("job-1").len(), 1);
             assert!(confirmations.for_job("job-2").is_empty());
 
+            assert!(confirmations.list("bob").is_empty());
             assert_eq!(
-                confirmations.answer(pending.id, allow).as_deref(),
+                confirmations.answer("bob", pending.id, true),
+                None,
+                "not bob's"
+            );
+            assert_eq!(
+                confirmations.answer("ann", pending.id, allow).as_deref(),
                 Some("job-1")
             );
             assert_eq!(task.await.unwrap(), allow);
-            assert!(confirmations.list().is_empty());
+            assert!(confirmations.list("ann").is_empty());
             assert_eq!(
-                confirmations.answer(pending.id, true),
+                confirmations.answer("ann", pending.id, true),
                 None,
                 "answered once"
             );
@@ -232,6 +256,6 @@ mod tests {
             timeout: Duration::from_millis(10),
         };
         assert!(!confirmer.confirm(&request("job-1")).await);
-        assert!(confirmations.list().is_empty());
+        assert!(confirmations.list("ann").is_empty());
     }
 }

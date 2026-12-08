@@ -42,3 +42,9 @@ jeeves-neutrino = { path = "crates/jeeves-neutrino" }
 jeeves-push = { path = "crates/jeeves-push" }
 jeeves-email = { path = "crates/jeeves-email" }
 uuid = { version = "1", features = ["v7"] }
+
+# Password hashing is slow by design; unoptimised it makes tests crawl.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

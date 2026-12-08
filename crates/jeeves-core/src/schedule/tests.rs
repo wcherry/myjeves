@@ -258,12 +258,15 @@ fn new(title: &str, spec: Spec) -> NewSchedule {
 async fn create_update_delete() {
     let s = schedules(2);
     let a = s
-        .create(new(
-            "Weather",
-            Spec::Cron {
-                cron: "0 7 * * *".into(),
-            },
-        ))
+        .create(
+            "",
+            new(
+                "Weather",
+                Spec::Cron {
+                    cron: "0 7 * * *".into(),
+                },
+            ),
+        )
         .await
         .unwrap();
     assert!(a.row.enabled);
@@ -273,16 +276,16 @@ async fn create_update_delete() {
         3
     );
 
-    s.create(new("Two", Spec::Every { minutes: 120 }))
+    s.create("", new("Two", Spec::Every { minutes: 120 }))
         .await
         .unwrap();
     let err = s
-        .create(new("Three", Spec::Every { minutes: 120 }))
+        .create("", new("Three", Spec::Every { minutes: 120 }))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("maximum"), "{err}");
     assert!(
-        s.create(new("", Spec::Every { minutes: 120 }))
+        s.create("", new("", Spec::Every { minutes: 120 }))
             .await
             .is_err()
     );
@@ -290,6 +293,7 @@ async fn create_update_delete() {
     // Pause, then resume: resuming computes a fresh next run.
     let paused = s
         .update(
+            "",
             &a.row.id,
             SchedulePatch {
                 enabled: Some(false),
@@ -304,6 +308,7 @@ async fn create_update_delete() {
         .unwrap();
     let resumed = s
         .update(
+            "",
             &a.row.id,
             SchedulePatch {
                 enabled: Some(true),
@@ -316,6 +321,7 @@ async fn create_update_delete() {
 
     let changed = s
         .update(
+            "",
             &a.row.id,
             SchedulePatch {
                 spec: Some(Spec::Every { minutes: 180 }),
@@ -329,6 +335,7 @@ async fn create_update_delete() {
     assert_eq!(changed.kind, JobKind::Research);
     assert!(
         s.update(
+            "",
             &a.row.id,
             SchedulePatch {
                 spec: Some(Spec::Every { minutes: 5 }),
@@ -339,7 +346,7 @@ async fn create_update_delete() {
         .is_err()
     );
 
-    assert!(s.delete(&a.row.id).unwrap());
-    assert!(s.get(&a.row.id).unwrap().is_none());
-    assert_eq!(s.list().unwrap().len(), 1);
+    assert!(s.delete("", &a.row.id).unwrap());
+    assert!(s.get("", &a.row.id).unwrap().is_none());
+    assert_eq!(s.list("").unwrap().len(), 1);
 }

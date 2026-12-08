@@ -14,7 +14,7 @@ use crate::config::{Config, RoleConfig};
 use crate::notify::{Notice, Notifier};
 use crate::policy::{ConfirmRequest, Confirmer, Decision, ToolClass};
 use crate::store::{AuditEntry, NewJob, Store};
-use crate::tool::{ToolContext, ToolRegistry};
+use crate::tool::{SharedTools, ToolContext, ToolRegistry, ToolSource};
 
 /// Beta header that enables `fallbacks: "default"`.
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -80,6 +80,8 @@ pub struct RunRequest {
     pub schedule_id: Option<String>,
     /// Job this one re-runs after a restart interrupted it.
     pub retry_of: Option<String>,
+    /// The user the job runs for; picks their tools and owns the job.
+    pub user_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +132,13 @@ pub struct PreparedJob {
     pub job_id: String,
     role: RoleConfig,
     request: RunRequest,
+    tools: Arc<ToolRegistry>,
+}
+
+impl std::fmt::Debug for ToolRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.names()).finish()
+    }
 }
 
 impl PreparedJob {
@@ -143,11 +152,12 @@ struct Run<'a> {
     job_id: &'a str,
     request: &'a RunRequest,
     confirmer: &'a dyn Confirmer,
+    tools: &'a ToolRegistry,
 }
 
 pub struct Agent {
     llm: Arc<dyn LlmBackend>,
-    tools: Arc<ToolRegistry>,
+    tools: Arc<dyn ToolSource>,
     store: Arc<Store>,
     config: Arc<Config>,
     confirmer: Arc<dyn Confirmer>,
@@ -164,12 +174,18 @@ impl Agent {
     ) -> Self {
         Self {
             llm,
-            tools,
+            tools: Arc::new(SharedTools(tools)),
             store,
             config,
             confirmer,
             notifier: None,
         }
+    }
+
+    /// Gives each user's jobs their own tools.
+    pub fn with_tool_source(mut self, tools: Arc<dyn ToolSource>) -> Self {
+        self.tools = tools;
+        self
     }
 
     /// Tells `notifier` about every job that ends (push notifications).
@@ -189,6 +205,7 @@ impl Agent {
         if let Some(n) = &self.notifier {
             n.notify(Notice::JobFinished {
                 job_id: job_id.to_string(),
+                user_id: request.user_id.clone(),
                 kind: request.kind,
                 status: status.to_string(),
                 prompt: request.prompt.clone(),
@@ -236,9 +253,11 @@ impl Agent {
             })?
             .clone();
 
+        let tools = self.tools.tools_for(&request.user_id)?;
         let job_id = uuid::Uuid::now_v7().to_string();
         self.store.create_job(&NewJob {
             id: &job_id,
+            user_id: &request.user_id,
             kind: request.kind.as_str(),
             source: &request.source,
             role: &request.role,
@@ -251,6 +270,7 @@ impl Agent {
             job_id,
             role,
             request,
+            tools,
         })
     }
 
@@ -262,12 +282,14 @@ impl Agent {
             job_id,
             role,
             request,
+            tools,
         } = job;
         let started = std::time::Instant::now();
         let run = Run {
             job_id: &job_id,
             request: &request,
             confirmer,
+            tools: &tools,
         };
         match self.run_loop(&run, &role).await {
             Ok(r) => {
@@ -314,16 +336,19 @@ impl Agent {
             .join(", ")
     }
 
-    fn base_request(&self, role: &RoleConfig, read_only: bool) -> MessagesRequest {
+    fn base_request(
+        &self,
+        role: &RoleConfig,
+        read_only: bool,
+        tools: &ToolRegistry,
+    ) -> MessagesRequest {
         let mut system_text = SYSTEM_PROMPT.to_string();
         if let Some(extra) = &self.config.agent.system_prompt_extra {
             system_text.push_str("\n\n");
             system_text.push_str(extra);
         }
 
-        let mut tools = self
-            .tools
-            .definitions_where(|t| !read_only || crate::tool::usable_read_only(t));
+        let mut tools = tools.definitions_where(|t| !read_only || crate::tool::usable_read_only(t));
         let tc = &self.config.tools;
         if tc.web_search {
             let mut search = json!({"type": "web_search_20260318", "name": "web_search", "max_uses": tc.web_max_uses});
@@ -379,7 +404,7 @@ impl Agent {
         ));
         self.push_message(job_id, &mut messages, first)?;
 
-        let mut request = self.base_request(role, run.request.read_only);
+        let mut request = self.base_request(role, run.request.read_only, run.tools);
         let mut usage = Usage::default();
         let mut cost = Some(0.0);
         let mut container: Option<String> = None;
@@ -403,7 +428,10 @@ impl Agent {
                 );
             }
             cost = cost.zip(call_cost).map(|(a, b)| a + b);
-            if let Err(e) = self.store.record_llm_call(Some(job_id), &resp, call_cost) {
+            if let Err(e) = self
+                .store
+                .record_llm_call(Some(job_id), None, &resp, call_cost)
+            {
                 tracing::error!(error = %e, job_id, "could not record model call");
             }
             usage.add(&resp.usage);
@@ -525,7 +553,7 @@ impl Agent {
             ..Default::default()
         };
 
-        let (content, is_error) = match self.tools.get(&tool_use.name) {
+        let (content, is_error) = match run.tools.get(&tool_use.name) {
             None => {
                 audit.decision = Some("unknown_tool".into());
                 (format!("Unknown tool: {}", tool_use.name), true)
@@ -553,6 +581,7 @@ impl Agent {
                     Decision::Confirm => {
                         let request = ConfirmRequest {
                             job_id: job_id.to_string(),
+                            user_id: run.request.user_id.clone(),
                             tool: tool_use.name.clone(),
                             class,
                             input: tool_use.input.clone(),
@@ -573,6 +602,7 @@ impl Agent {
                         let ctx = ToolContext {
                             job_id: job_id.to_string(),
                             source: run.request.source.clone(),
+                            user_id: run.request.user_id.clone(),
                         };
                         match tool.call(tool_use.input.clone(), &ctx).await {
                             Ok(output) => (output, false),

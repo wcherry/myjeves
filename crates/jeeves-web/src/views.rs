@@ -23,7 +23,7 @@ main { max-width:54rem; margin:0 auto; padding:1.25rem; }
 a { color:var(--accent); }
 h1 { font-size:1.4rem; margin:.2rem 0 1rem; } h2 { font-size:1.1rem; margin:1.75rem 0 .5rem; }
 textarea { width:100%; min-height:5rem; font:inherit; padding:.6rem; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); }
-input[type=password] { font:inherit; padding:.5rem; border:1px solid var(--line); border-radius:8px; width:100%; background:var(--bg); color:var(--fg); }
+input[type=password], input[type=text], select { font:inherit; padding:.5rem; border:1px solid var(--line); border-radius:8px; width:100%; background:var(--bg); color:var(--fg); }
 button { font:inherit; padding:.45rem 1rem; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
 button.secondary { background:transparent; color:var(--fg); border-color:var(--line); }
 button.link { background:none; border:none; color:var(--fg); padding:0; text-decoration:underline; }
@@ -40,6 +40,8 @@ td.num, th.num { text-align:right; white-space:nowrap; }
 form.inline { display:inline; } .actions { white-space:nowrap; } .actions button { padding:.15rem .55rem; font-size:.82rem; }
 pre { white-space:pre-wrap; word-break:break-word; background:var(--card); padding:.6rem; border-radius:8px; font-size:.85rem; }
 .answer { line-height:1.6; } .answer table { margin:.5rem 0; }
+label { display:block; margin:.6rem 0 .2rem; font-size:.92rem; }
+.ok { color:var(--ok); }
 .stats { display:flex; gap:1.5rem; flex-wrap:wrap; } .stats div b { display:block; font-size:1.2rem; }
 "#;
 
@@ -49,7 +51,17 @@ pre { white-space:pre-wrap; word-break:break-word; background:var(--card); paddi
 /// (`autocomplete="off"` doesn't cover that); this empties the box.
 pub const CLEAR_ASK_SCRIPT: &str = r#"addEventListener("pageshow",function(e){if(e.persisted)document.querySelectorAll('textarea[name="prompt"]').forEach(function(t){t.value=""})})"#;
 
-pub fn layout(title: &str, refresh: bool, logged_in: bool, body: Markup) -> Markup {
+/// Who the page is for: decides the header links.
+#[derive(Debug, Clone, Copy)]
+pub enum Nav<'a> {
+    /// Not signed in (login, access requests, links).
+    Public,
+    /// A user, by display name.
+    User(&'a str),
+    Admin,
+}
+
+pub fn layout(title: &str, refresh: bool, nav: Nav<'_>, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -63,12 +75,21 @@ pub fn layout(title: &str, refresh: bool, logged_in: bool, body: Markup) -> Mark
             }
             body {
                 header {
-                    a.brand href="/" { "Jeeves" }
-                    @if logged_in {
-                        a href="/" { "Jobs" }
-                        a href="/audit" { "Audit" }
-                        a href="/tokens" { "API tokens" }
-                        form method="post" action="/logout" { button.link type="submit" { "Log out" } }
+                    @match nav {
+                        Nav::Public => { a.brand href="/" { "Jeeves" } }
+                        Nav::User(name) => {
+                            a.brand href="/" { "Jeeves" }
+                            a href="/" { "Jobs" }
+                            a href="/audit" { "Audit" }
+                            a href="/settings" { "Settings" }
+                            a href="/tokens" { "API tokens" }
+                            span.muted { (name) }
+                            form method="post" action="/logout" { button.link type="submit" { "Log out" } }
+                        }
+                        Nav::Admin => {
+                            a.brand href="/admin" { "Jeeves admin" }
+                            form method="post" action="/logout" { button.link type="submit" { "Log out" } }
+                        }
                     }
                 }
                 main { (body) }
@@ -77,18 +98,94 @@ pub fn layout(title: &str, refresh: bool, logged_in: bool, body: Markup) -> Mark
     }
 }
 
-pub fn login(error: bool) -> Markup {
+pub fn login(error: Option<&str>) -> Markup {
     layout(
         "Log in",
         false,
-        false,
+        Nav::Public,
         html! {
             h1 { "Log in" }
             form.card method="post" action="/login" {
+                label for="username" { "Username" }
+                input #username type="text" name="username" autocomplete="username" autocapitalize="none" required autofocus;
                 label for="password" { "Password" }
-                input #password type="password" name="password" autocomplete="current-password" autofocus;
-                @if error { p.error { "Wrong password." } }
+                input #password type="password" name="password" autocomplete="current-password" required;
+                @if let Some(e) = error { p.error { (e) } }
                 div.row { button type="submit" { "Log in" } }
+            }
+            p.muted { "No account? " a href="/request-access" { "Ask for access" } "." }
+        },
+    )
+}
+
+/// Values typed into the access request, kept when it has to be shown again.
+#[derive(Debug, Default)]
+pub struct AccessRequest {
+    pub username: String,
+    pub display_name: String,
+    pub note: String,
+}
+
+pub fn request_access(values: &AccessRequest, error: Option<&str>) -> Markup {
+    layout(
+        "Ask for access",
+        false,
+        Nav::Public,
+        html! {
+            h1 { "Ask for access" }
+            p.muted { "The admin approves new accounts. Once they have, log in with the username and password you choose here." }
+            form.card method="post" action="/request-access" autocomplete="off" {
+                label for="username" { "Username" }
+                input #username type="text" name="username" value=(values.username) autocapitalize="none" maxlength="32" required
+                    placeholder="lower-case letters, digits, . _ -";
+                label for="display_name" { "Your name" }
+                input #display_name type="text" name="display_name" value=(values.display_name) maxlength="60" required;
+                label for="password" { "Password (at least 12 characters)" }
+                input #password type="password" name="password" autocomplete="new-password" minlength="12" required;
+                label for="note" { "Note for the admin (optional)" }
+                input #note type="text" name="note" value=(values.note) maxlength="200";
+                @if let Some(e) = error { p.error { (e) } }
+                div.row { button type="submit" { "Send request" } }
+            }
+        },
+    )
+}
+
+pub fn request_sent() -> Markup {
+    layout(
+        "Request sent",
+        false,
+        Nav::Public,
+        html! {
+            h1 { "Request sent" }
+            p { "The admin will look at it. You can log in once they approve it." }
+            p { a href="/login" { "Log in" } }
+        },
+    )
+}
+
+/// The page behind an invite or reset link.
+pub fn set_password(username: &str, kind: &str, error: Option<&str>) -> Markup {
+    let (title, intro) = if kind == "reset" {
+        ("Choose a new password", "Choose a new password for")
+    } else {
+        ("Welcome to Jeeves", "Choose a password for your account")
+    };
+    layout(
+        title,
+        false,
+        Nav::Public,
+        html! {
+            h1 { (title) }
+            p { (intro) " " b { (username) } "." }
+            form.card method="post" {
+                input type="text" name="username" value=(username) autocomplete="username" hidden;
+                label for="password" { "Password (at least 12 characters)" }
+                input #password type="password" name="password" autocomplete="new-password" minlength="12" required autofocus;
+                label for="password2" { "Again" }
+                input #password2 type="password" name="password2" autocomplete="new-password" minlength="12" required;
+                @if let Some(e) = error { p.error { (e) } }
+                div.row { button type="submit" { "Save and log in" } }
             }
         },
     )
@@ -177,6 +274,7 @@ pub struct JobListItem {
 }
 
 pub fn home(
+    nav: Nav<'_>,
     pending: &[PendingView],
     schedules: &[ScheduleView],
     jobs: &[JobListItem],
@@ -187,7 +285,7 @@ pub fn home(
     layout(
         "Jobs",
         any_running,
-        true,
+        nav,
         html! {
             (ask_form("Ask Jeeves something…"))
             @if !pending.is_empty() {
@@ -284,6 +382,7 @@ fn schedule_button(id: &str, action: &str, label: &str) -> Markup {
 }
 
 pub fn job(
+    nav: Nav<'_>,
     job: &JobRow,
     schedule: Option<&ScheduleView>,
     usage: &UsageTotals,
@@ -294,7 +393,7 @@ pub fn job(
     layout(
         &one_line(&job.prompt, 50),
         running,
-        true,
+        nav,
         html! {
             p.muted {
                 (status_badge(&job.status)) " "
@@ -366,11 +465,11 @@ fn audit_table(rows: &[AuditRow], show_job: bool) -> Markup {
     }
 }
 
-pub fn audit(rows: &[AuditRow]) -> Markup {
+pub fn audit(nav: Nav<'_>, rows: &[AuditRow]) -> Markup {
     layout(
         "Audit",
         false,
-        true,
+        nav,
         html! {
             h1 { "Audit log" }
             p.muted { "Every tool call, including Anthropic's web search and fetch, with the policy decision." }
@@ -383,11 +482,15 @@ pub fn audit(rows: &[AuditRow]) -> Markup {
 /// time the token is shown.
 /// `created`: a token just made (name, token, and an SVG QR code that sets
 /// up the iOS app).
-pub fn tokens(tokens: &[ApiTokenRow], created: Option<(&str, &str, Option<&str>)>) -> Markup {
+pub fn tokens(
+    nav: Nav<'_>,
+    tokens: &[ApiTokenRow],
+    created: Option<(&str, &str, Option<&str>)>,
+) -> Markup {
     layout(
         "API tokens",
         false,
-        true,
+        nav,
         html! {
             h1 { "API tokens" }
             @if let Some((name, token, qr)) = created {
@@ -402,7 +505,7 @@ pub fn tokens(tokens: &[ApiTokenRow], created: Option<(&str, &str, Option<&str>)
                 }
             }
             p.muted {
-                "Tokens let scripts and Shortcuts use the API (" code { "/api/…" } ") without the dashboard password. "
+                "Tokens let scripts and Shortcuts use the API (" code { "/api/…" } ") as you, without your password. "
                 "They can ask Jeeves things and answer confirmations, but can't open these pages. Revoke one if a device is lost."
             }
             form.card method="post" action="/tokens" {
@@ -438,11 +541,233 @@ pub fn tokens(tokens: &[ApiTokenRow], created: Option<(&str, &str, Option<&str>)
     )
 }
 
-pub fn message(title: &str, text: &str) -> Markup {
+pub fn message(nav: Nav<'_>, title: &str, text: &str) -> Markup {
+    let back = match nav {
+        Nav::Public => html! { a href="/login" { "Log in" } },
+        Nav::User(_) => html! { a href="/" { "Back to jobs" } },
+        Nav::Admin => html! { a href="/admin" { "Back to users" } },
+    };
     layout(
         title,
         false,
-        true,
-        html! { h1 { (title) } p { (text) } p { a href="/" { "Back to jobs" } } },
+        nav,
+        html! { h1 { (title) } p { (text) } p { (back) } },
     )
+}
+
+// ---- settings ----
+
+/// The user's connections. `secrets` is `None` when the server has no key
+/// to store credentials. Passwords and tokens are never put on the page.
+pub fn settings(
+    nav: Nav<'_>,
+    secrets: Option<&jeeves_core::UserSecrets>,
+    ha_allowed: bool,
+    note: Option<(bool, &str)>,
+) -> Markup {
+    layout(
+        "Settings",
+        false,
+        nav,
+        html! {
+            h1 { "Settings" }
+            @if let Some((ok, text)) = note {
+                p class=(if ok { "ok" } else { "error" }) { (text) }
+            }
+            p.muted {
+                "Jeeves uses these for your jobs only. Tokens and passwords are stored encrypted and never shown again, "
+                "to you or to the admin: to change one, replace it."
+            }
+            h2 { "Home Assistant" }
+            p {
+                @if ha_allowed { "On: Jeeves can control the house for you." }
+                @else { "Off. The admin decides who can control the house." }
+            }
+            @match secrets {
+                None => {
+                    p.error { "The server has no key for storing credentials yet (" code { "JEEVES_SECRET_KEY" } "). Ask the admin." }
+                }
+                Some(s) => {
+                    h2 { "Neutrino (calendar, tasks, reminders)" }
+                    @if let Some(n) = &s.neutrino {
+                        div.card {
+                            "Connected to " b { (n.url) } " with a token."
+                            form.inline method="post" action="/settings/neutrino/remove" {
+                                " " button.secondary type="submit" { "Remove" }
+                            }
+                        }
+                    }
+                    form.card method="post" action="/settings/neutrino" autocomplete="off" {
+                        p.hint { "In Neutrino: Settings → Security → Access tokens. Give it calendar and tasks read and write." }
+                        label for="n_url" { "Address" }
+                        input #n_url type="text" name="url" placeholder="https://www.getneutrino.app" required
+                            value=(s.neutrino.as_ref().map(|n| n.url.as_str()).unwrap_or(""));
+                        label for="n_token" { "Token" }
+                        input #n_token type="password" name="token" placeholder="ntp_…" autocomplete="off" required;
+                        div.row { button type="submit" {
+                            @if s.neutrino.is_some() { "Replace" } @else { "Connect" }
+                        } }
+                    }
+                    h2 { "Email (read-only)" }
+                    @if s.email.is_empty() {
+                        p.muted { "No accounts. Jeeves reads mail to answer questions like “any deliveries today?”; it can't send, move or delete anything." }
+                    } @else {
+                        table {
+                            thead { tr { th { "Name" } th { "Server" } th { "Account" } th { "Mailboxes" } th {} } }
+                            tbody {
+                                @for a in &s.email {
+                                    tr {
+                                        td { (a.name) }
+                                        td.muted { (a.host) ":" (a.port) }
+                                        td { (a.username) }
+                                        td.muted { (a.mailboxes.join(", ")) }
+                                        td.actions {
+                                            form.inline method="post" action={ "/settings/email/" (a.name) "/remove" } {
+                                                button.secondary type="submit" { "Remove" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    form.card method="post" action="/settings/email" autocomplete="off" {
+                        p.hint {
+                            "Gmail: turn on 2-Step Verification, make an app password at "
+                            a href="https://myaccount.google.com/apppasswords" { "myaccount.google.com/apppasswords" }
+                            ", server imap.gmail.com. Use mailbox " code { "[Gmail]/All Mail" } " if you archive mail."
+                        }
+                        div.row {
+                            input type="text" name="name" placeholder="name, e.g. gmail" maxlength="32" autocapitalize="none" required;
+                            input type="text" name="host" placeholder="imap.gmail.com" required;
+                            input type="text" name="port" placeholder="993" inputmode="numeric" style="max-width:6rem";
+                        }
+                        div.row {
+                            input type="text" name="username" placeholder="you@gmail.com" autocomplete="off" required;
+                            input type="password" name="password" placeholder="app password" autocomplete="off" required;
+                        }
+                        div.row {
+                            input type="text" name="mailboxes" placeholder="mailboxes (default INBOX), comma-separated";
+                            button type="submit" { "Add account" }
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+// ---- admin ----
+
+pub struct AdminUser {
+    pub user: jeeves_core::UserRow,
+    pub month: UsageTotals,
+}
+
+/// A link just made: (username, kind, url).
+pub type NewLink<'a> = (&'a str, &'a str, &'a str);
+
+pub fn admin(users: &[AdminUser], month_label: &str, link: Option<NewLink<'_>>) -> Markup {
+    let pending: Vec<_> = users
+        .iter()
+        .filter(|u| u.user.status == "pending")
+        .collect();
+    layout(
+        "Users",
+        false,
+        Nav::Admin,
+        html! {
+            @if let Some((name, kind, url)) = link {
+                div.card.confirm {
+                    b {
+                        @if kind == "reset" { "Password reset link for " } @else { "Invite link for " }
+                        (name) ". Send it to them; it works once, for 7 days, and isn't shown again."
+                    }
+                    pre { (url) }
+                }
+            }
+            @if !pending.is_empty() {
+                h2 { "Asking for access" }
+                table {
+                    thead { tr { th { "Username" } th { "Name" } th { "Note" } th { "Asked" } th {} } }
+                    tbody {
+                        @for u in &pending {
+                            tr {
+                                td { (u.user.username) }
+                                td { (u.user.display_name) }
+                                td.muted { (u.user.note.as_deref().unwrap_or("")) }
+                                td.muted { (local_time(&u.user.created_at)) }
+                                td.actions {
+                                    (user_button(&u.user.id, "approve", "Approve"))
+                                    " " (user_button(&u.user.id, "refuse", "Refuse"))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            h2 { "Invite someone" }
+            form.card method="post" action="/admin/invite" autocomplete="off" {
+                div.row {
+                    input type="text" name="username" placeholder="username" maxlength="32" autocapitalize="none" required;
+                    input type="text" name="display_name" placeholder="name" maxlength="60" required;
+                    label style="margin:0;white-space:nowrap" { input type="checkbox" name="ha" value="on"; " Home Assistant" }
+                    button type="submit" { "Make link" }
+                }
+                p.hint { "They choose their own password from the link; you never see it." }
+            }
+            h2 { "Users " span.muted { "cost " (month_label) } }
+            table {
+                thead { tr { th { "User" } th { "Status" } th { "Home Assistant" } th.num { "Cost" } th {} } }
+                tbody {
+                    @for u in users.iter().filter(|u| u.user.status != "pending") {
+                        @let r = &u.user;
+                        tr {
+                            td { b { (r.username) } br; span.muted { (r.display_name) } }
+                            td {
+                                @if r.is_admin() { span.badge.muted { "admin" } }
+                                @else { span class={ "badge s-" (if r.status == "active" { "completed" } else { "paused" }) } { (r.status) } }
+                                @if !r.is_admin() && r.password_hash.is_none() && r.status == "active" { br; span.muted { "no web password yet" } }
+                            }
+                            td {
+                                @if !r.is_admin() {
+                                    @if r.ha_allowed { (user_button(&r.id, "ha-off", "Allowed · turn off")) }
+                                    @else { (user_button(&r.id, "ha-on", "Off · allow")) }
+                                }
+                            }
+                            td.num { @if !r.is_admin() { (cost_label(&u.month)) } }
+                            td.actions {
+                                @if !r.is_admin() {
+                                    @match r.status.as_str() {
+                                        "active" => {
+                                            (user_button(&r.id, "reset", "Reset password"))
+                                            " " (user_button(&r.id, "disable", "Disable"))
+                                        }
+                                        "disabled" => { (user_button(&r.id, "enable", "Enable")) }
+                                        "invited" => {
+                                            (user_button(&r.id, "reset", "New link"))
+                                            " " (user_button(&r.id, "refuse", "Cancel"))
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            p.muted {
+                "Each user's jobs, schedules, settings and credentials are theirs alone; they aren't shown here. "
+                "Disabling an account signs it out and stops its API tokens, schedules and notifications."
+            }
+        },
+    )
+}
+
+fn user_button(id: &str, action: &str, label: &str) -> Markup {
+    html! {
+        form.inline method="post" action={ "/admin/users/" (id) "/" (action) } {
+            button.secondary type="submit" { (label) }
+        }
+    }
 }

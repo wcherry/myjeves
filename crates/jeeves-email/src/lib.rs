@@ -155,7 +155,7 @@ impl Email {
         &self,
         question: &str,
         mails: &[Mail],
-        job_id: &str,
+        ctx: &ToolContext,
     ) -> Result<(String, Vec<usize>)> {
         let role_name = &self.config.email.reader_role;
         let role = self
@@ -216,8 +216,9 @@ impl Email {
             .await
             .context("email reader call")?;
         let cost = self.config.pricing.call_cost(&resp.model, &resp.usage);
-        let job = Some(job_id).filter(|j| !j.is_empty());
-        if let Err(e) = self.store.record_llm_call(job, &resp, cost) {
+        let job = Some(ctx.job_id.as_str()).filter(|j| !j.is_empty());
+        let user = Some(ctx.user_id.as_str()).filter(|u| !u.is_empty());
+        if let Err(e) = self.store.record_llm_call(job, user, &resp, cost) {
             tracing::error!(error = %e, "could not record email reader call");
         }
         match resp.stop() {
@@ -372,10 +373,7 @@ impl Tool for EmailAsk {
             .to_string());
         }
 
-        let (answer, relevant) = self
-            .email
-            .read(&input.question, &mails, &ctx.job_id)
-            .await?;
+        let (answer, relevant) = self.email.read(&input.question, &mails, ctx).await?;
         let sources: Vec<Value> = relevant
             .iter()
             .map(|n| {

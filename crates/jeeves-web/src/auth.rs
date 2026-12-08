@@ -1,58 +1,37 @@
-//! One shared password. Browsers log in once and get a session cookie (only
-//! a hash of it is stored); API clients send the password, or better an API
-//! token made on the dashboard (revocable, API only), as a bearer token.
+//! Accounts. Browsers log in with a username and password and get a session
+//! cookie (only its hash is stored); the API takes an API token (made on the
+//! dashboard, revocable) as a bearer token. The admin account manages users
+//! and nothing else: it can't open users' pages or the API, and users can't
+//! open the admin pages.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
-use axum::extract::{Request, State};
+use anyhow::Result;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
+use jeeves_core::UserRow;
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
 
 pub const COOKIE: &str = "jeeves_session";
-pub const MIN_PASSWORD_LEN: usize = 12;
-
-/// The dashboard password, kept only as a hash.
-pub struct Password {
-    hash: [u8; 32],
-}
-
-impl Password {
-    pub fn new(password: &str) -> Result<Self> {
-        if password.chars().count() < MIN_PASSWORD_LEN {
-            bail!("the dashboard password must be at least {MIN_PASSWORD_LEN} characters");
-        }
-        Ok(Self {
-            hash: sha256(password.as_bytes()),
-        })
-    }
-
-    pub fn matches(&self, candidate: &str) -> bool {
-        constant_time_eq(&self.hash, &sha256(candidate.as_bytes()))
-    }
-}
 
 fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
-}
-
-fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A new random session token and the hash stored for it.
+/// A new random token and the hash stored for it.
 pub fn new_session_token() -> Result<(String, String)> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
-    let token = hex(&bytes);
+    let token = jeeves_core::accounts::random_token()?;
     let hash = token_hash(&token);
     Ok((token, hash))
 }
@@ -68,30 +47,25 @@ pub fn new_api_token() -> Result<(String, String)> {
     Ok((token, hash))
 }
 
-/// Whether a bearer value is a live API token (records its use).
-/// The id of the unrevoked API token `bearer`, if it is one.
-fn api_token_id(state: &AppState, bearer: &str) -> Option<String> {
-    if !bearer.starts_with(API_TOKEN_PREFIX) {
-        return None;
-    }
-    state
-        .store
-        .use_api_token(&token_hash(bearer))
-        .unwrap_or_else(|e| {
-            tracing::error!(error = %e, "api token lookup failed");
-            None
-        })
+pub fn token_hash(token: &str) -> String {
+    hex(&sha256(token.as_bytes()))
 }
 
-/// Who made an API request: the API token's id, or `None` for the
-/// password. Handlers read it as an extension.
+/// The signed-in account, set by [`require_auth`] for handlers to read.
+#[derive(Debug, Clone)]
+pub struct CurrentUser(pub Arc<UserRow>);
+
+impl CurrentUser {
+    pub fn id(&self) -> &str {
+        &self.0.id
+    }
+}
+
+/// How an API request authenticated: the API token's id, or `None` for a
+/// browser session.
 #[derive(Debug, Clone)]
 pub struct ApiCaller {
     pub token_id: Option<String>,
-}
-
-pub fn token_hash(token: &str) -> String {
-    hex(&sha256(token.as_bytes()))
 }
 
 pub fn session_cookie(token: &str, max_age_secs: u64) -> String {
@@ -122,7 +96,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 /// A cross-site POST would carry an Origin that isn't this host. SameSite
 /// cookies already stop it; this is a second line of defence.
-fn origin_ok(headers: &HeaderMap) -> bool {
+pub fn origin_ok(headers: &HeaderMap) -> bool {
     // Set by the browser itself; pages can't forge it.
     match headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         Some("same-origin") => return true,
@@ -140,48 +114,32 @@ fn origin_ok(headers: &HeaderMap) -> bool {
         .is_some_and(|(_, rest)| rest == host)
 }
 
-fn session_valid(state: &AppState, headers: &HeaderMap) -> bool {
-    cookie_token(headers).is_some_and(|token| {
-        state
-            .store
-            .web_session_valid(&token_hash(token))
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "session lookup failed");
-                false
-            })
-    })
+/// The active user of the request's session cookie.
+pub fn session_user(state: &AppState, headers: &HeaderMap) -> Option<UserRow> {
+    let token = cookie_token(headers)?;
+    state
+        .store
+        .web_session_user(&token_hash(token))
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "session lookup failed");
+            None
+        })
 }
 
-/// Lets a request through if it has a valid session (browsers) or the
-/// password or an API token as a bearer token (API only). Otherwise browsers are sent to the
-/// login page and API calls get 401.
-pub async fn require_auth(
-    State(state): State<Arc<AppState>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let mut request = request;
-    let is_api = request.uri().path().starts_with("/api/");
+fn api_token_user(state: &AppState, bearer: &str) -> Option<(String, UserRow)> {
+    if !bearer.starts_with(API_TOKEN_PREFIX) {
+        return None;
+    }
+    state
+        .store
+        .use_api_token(&token_hash(bearer))
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "api token lookup failed");
+            None
+        })
+}
 
-    // The API takes the password or an API token as a bearer token.
-    if is_api && let Some(b) = bearer(request.headers()) {
-        let caller = if state.password.matches(b) {
-            Some(ApiCaller { token_id: None })
-        } else {
-            api_token_id(&state, b).map(|id| ApiCaller { token_id: Some(id) })
-        };
-        if let Some(caller) = caller {
-            request.extensions_mut().insert(caller);
-            return next.run(request).await;
-        }
-    }
-    let headers = request.headers();
-    if session_valid(&state, headers) {
-        if request.method() != Method::GET && !origin_ok(headers) {
-            return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
-        }
-        return next.run(request).await;
-    }
+fn unauthorized(is_api: bool) -> Response {
     if is_api {
         (
             StatusCode::UNAUTHORIZED,
@@ -194,19 +152,122 @@ pub async fn require_auth(
     }
 }
 
+/// Lets a request through with a valid session (browsers) or API token
+/// (API only), and only to the side of the app its role may use: admins get
+/// `/admin…`, users everything else. `/logout` is for both.
+pub async fn require_auth(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut request = request;
+    let path = request.uri().path().to_string();
+    let is_api = path.starts_with("/api/");
+
+    let (user, caller) = match is_api.then(|| bearer(request.headers())).flatten() {
+        Some(b) => match api_token_user(&state, b) {
+            Some((token_id, user)) => (
+                user,
+                ApiCaller {
+                    token_id: Some(token_id),
+                },
+            ),
+            None => return unauthorized(true),
+        },
+        None => {
+            let Some(user) = session_user(&state, request.headers()) else {
+                return unauthorized(is_api);
+            };
+            if request.method() != Method::GET && !origin_ok(request.headers()) {
+                return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
+            }
+            (user, ApiCaller { token_id: None })
+        }
+    };
+
+    let admin_path = path == "/admin" || path.starts_with("/admin/");
+    if path != "/logout" && admin_path != user.is_admin() {
+        return if user.is_admin() && !is_api && request.method() == Method::GET {
+            Redirect::to("/admin").into_response()
+        } else if !user.is_admin() && admin_path {
+            (StatusCode::NOT_FOUND, "not found").into_response()
+        } else {
+            (
+                StatusCode::FORBIDDEN,
+                "the admin account only manages users",
+            )
+                .into_response()
+        };
+    }
+
+    request.extensions_mut().insert(CurrentUser(Arc::new(user)));
+    request.extensions_mut().insert(caller);
+    next.run(request).await
+}
+
+/// Counts attempts per client address in a sliding window, to slow down
+/// password guessing and sign-up spam on the public forms.
+pub struct RateLimiter {
+    max: u32,
+    window: Duration,
+    seen: Mutex<HashMap<String, (Instant, u32)>>,
+}
+
+impl RateLimiter {
+    pub fn new(max: u32, window: Duration) -> Self {
+        Self {
+            max,
+            window,
+            seen: Mutex::default(),
+        }
+    }
+
+    /// Records an attempt; `false` when the key is over the limit.
+    pub fn allow(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|_, (start, _)| now.duration_since(*start) < self.window);
+        let entry = seen.entry(key.to_string()).or_insert((now, 0));
+        entry.1 += 1;
+        entry.1 <= self.max
+    }
+}
+
+impl Default for RateLimiter {
+    /// 20 attempts per address per 10 minutes.
+    fn default() -> Self {
+        Self::new(20, Duration::from_secs(600))
+    }
+}
+
+/// Applies [`RateLimiter`] to POSTs (logins, access requests, links).
+pub async fn limit_posts(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() == Method::POST {
+        let key = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip().to_string())
+            .unwrap_or_else(|| "unknown".into());
+        if !state.limiter.allow(&key) {
+            tracing::warn!(client = key, "too many attempts");
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many attempts. Wait a few minutes and try again.",
+            )
+                .into_response();
+        }
+    }
+    next.run(request).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
-
-    #[test]
-    fn password_rules() {
-        assert!(Password::new("short").is_err());
-        let p = Password::new("correct horse battery").unwrap();
-        assert!(p.matches("correct horse battery"));
-        assert!(!p.matches("correct horse batter"));
-        assert!(!p.matches(""));
-    }
 
     #[test]
     fn tokens_are_random_and_hashed() {
@@ -216,6 +277,15 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert_eq!(hash_a, token_hash(&a));
         assert_ne!(hash_a, a);
+        assert!(new_api_token().unwrap().0.starts_with(API_TOKEN_PREFIX));
+    }
+
+    #[test]
+    fn rate_limits() {
+        let l = RateLimiter::new(2, Duration::from_secs(60));
+        assert!(l.allow("a") && l.allow("a"));
+        assert!(!l.allow("a"));
+        assert!(l.allow("b"));
     }
 
     #[test]

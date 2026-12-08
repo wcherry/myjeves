@@ -31,20 +31,32 @@ const MAX_RANGE_DAYS: i64 = 92;
 pub struct Neutrino {
     client: NeutrinoClient,
     store: Arc<Store>,
+    /// The user whose Neutrino account this is.
+    user_id: String,
     max_batch: usize,
 }
 
 impl Neutrino {
-    pub fn new(client: NeutrinoClient, store: Arc<Store>, config: &NeutrinoConfig) -> Self {
+    pub fn new(
+        client: NeutrinoClient,
+        store: Arc<Store>,
+        config: &NeutrinoConfig,
+        user_id: &str,
+    ) -> Self {
         Self {
             client,
             store,
+            user_id: user_id.to_string(),
             max_batch: config.max_batch,
         }
     }
 
     /// `None` when neither environment variable is set.
-    pub fn from_env(config: &NeutrinoConfig, store: Arc<Store>) -> Result<Option<Self>> {
+    pub fn from_env(
+        config: &NeutrinoConfig,
+        store: Arc<Store>,
+        user_id: &str,
+    ) -> Result<Option<Self>> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         match (var(&config.url_env), var(&config.token_env)) {
             (None, None) => Ok(None),
@@ -52,6 +64,7 @@ impl Neutrino {
                 NeutrinoClient::new(&url, &token)?,
                 store,
                 config,
+                user_id,
             ))),
             _ => bail!(
                 "set both {} and {} to use Neutrino",
@@ -66,13 +79,15 @@ impl Neutrino {
     }
 
     fn own(&self, kind: &str, id: &str) -> bool {
-        self.store.is_created(SYSTEM, kind, id).unwrap_or(false)
+        self.store
+            .is_created(&self.user_id, SYSTEM, kind, id)
+            .unwrap_or(false)
     }
 
     fn remember(&self, kind: &str, id: &str, ctx: &ToolContext) {
-        if let Err(e) = self
-            .store
-            .record_created(SYSTEM, kind, id, Some(&ctx.job_id))
+        if let Err(e) =
+            self.store
+                .record_created(&self.user_id, SYSTEM, kind, id, Some(&ctx.job_id))
         {
             tracing::error!(error = %format!("{e:#}"), "could not record created item");
         }

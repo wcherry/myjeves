@@ -108,6 +108,7 @@ fn ctx() -> ToolContext {
     ToolContext {
         job_id: "job1".into(),
         source: "web".into(),
+        user_id: "u".into(),
     }
 }
 

@@ -1,6 +1,7 @@
 //! Jeeves core: configuration, durable store, audit log, policy gate, tool
 //! registry and the agent loop that ties them to the Claude Messages API.
 
+pub mod accounts;
 pub mod agent;
 pub mod chat;
 pub mod config;
@@ -11,6 +12,7 @@ pub mod pricing;
 pub mod router;
 pub mod schedule;
 pub mod scheduler;
+pub mod secrets;
 pub mod store;
 pub mod tool;
 
@@ -29,5 +31,6 @@ pub use pricing::PricingConfig;
 pub use router::{Route, Router};
 pub use schedule::{NewSchedule, SchedulePatch, ScheduleView, Schedules, Spec, SunEvent, SunTimes};
 pub use scheduler::Scheduler;
-pub use store::{PushDevice, ScheduleRow, Store};
-pub use tool::{Tool, ToolContext, ToolRegistry, usable_read_only};
+pub use secrets::{EmailCreds, NeutrinoCreds, SecretBox, Secrets, UserSecrets};
+pub use store::{InviteRow, NewUser, PushDevice, ScheduleRow, Store, UserRow};
+pub use tool::{SharedTools, Tool, ToolContext, ToolRegistry, ToolSource, usable_read_only};

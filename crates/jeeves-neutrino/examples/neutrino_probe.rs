@@ -11,7 +11,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv_override();
     let store = Arc::new(Store::open_in_memory()?);
     let n = Arc::new(
-        Neutrino::from_env(&NeutrinoConfig::default(), store)?
+        Neutrino::from_env(&NeutrinoConfig::default(), store, "probe")?
             .expect("set JEEVES_NEUTRINO_URL and JEEVES_NEUTRINO_TOKEN"),
     );
     let ctx = ToolContext::default();

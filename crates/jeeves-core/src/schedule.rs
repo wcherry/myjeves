@@ -364,10 +364,15 @@ impl Schedules {
         Ok(())
     }
 
-    pub async fn create(&self, new: NewSchedule) -> Result<ScheduleView> {
+    /// One of `user_id`'s schedules.
+    fn owned(&self, user_id: &str, id: &str) -> Result<Option<ScheduleRow>> {
+        Ok(self.store.schedule(id)?.filter(|s| s.user_id == user_id))
+    }
+
+    pub async fn create(&self, user_id: &str, new: NewSchedule) -> Result<ScheduleView> {
         Self::check_text(&new.title, &new.prompt)?;
         let cfg = &self.config.scheduler;
-        if self.store.count_schedules()? >= cfg.max_schedules {
+        if self.store.count_schedules(user_id)? >= cfg.max_schedules {
             bail!(
                 "there are already {} schedules (the maximum); delete one first",
                 cfg.max_schedules
@@ -390,16 +395,21 @@ impl Schedules {
             next_run_at: Some(next.to_rfc3339()),
             created_at: now.to_rfc3339(),
             created_by_job: new.created_by_job,
+            user_id: user_id.to_string(),
             ..Default::default()
         };
         self.store.create_schedule(&row)?;
         Ok(ScheduleView::new(row))
     }
 
-    pub async fn update(&self, id: &str, patch: SchedulePatch) -> Result<ScheduleView> {
+    pub async fn update(
+        &self,
+        user_id: &str,
+        id: &str,
+        patch: SchedulePatch,
+    ) -> Result<ScheduleView> {
         let mut row = self
-            .store
-            .schedule(id)?
+            .owned(user_id, id)?
             .context("no schedule with that id")?;
         let old_spec = row.spec.clone();
         let was_enabled = row.enabled;
@@ -438,18 +448,21 @@ impl Schedules {
         Ok(ScheduleView::new(row))
     }
 
-    pub fn delete(&self, id: &str) -> Result<bool> {
+    pub fn delete(&self, user_id: &str, id: &str) -> Result<bool> {
+        if self.owned(user_id, id)?.is_none() {
+            return Ok(false);
+        }
         self.store.delete_schedule(id)
     }
 
-    pub fn get(&self, id: &str) -> Result<Option<ScheduleView>> {
-        Ok(self.store.schedule(id)?.map(ScheduleView::new))
+    pub fn get(&self, user_id: &str, id: &str) -> Result<Option<ScheduleView>> {
+        Ok(self.owned(user_id, id)?.map(ScheduleView::new))
     }
 
-    pub fn list(&self) -> Result<Vec<ScheduleView>> {
+    pub fn list(&self, user_id: &str) -> Result<Vec<ScheduleView>> {
         Ok(self
             .store
-            .schedules()?
+            .schedules(user_id)?
             .into_iter()
             .map(ScheduleView::new)
             .collect())

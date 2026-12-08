@@ -14,6 +14,8 @@ use jeeves_core::{
 };
 use jeeves_llm::{ClaudeClient, ClientOptions};
 
+mod users;
+
 #[derive(Parser)]
 #[command(name = "jeeves", version, about = "Jeeves personal assistant")]
 struct Cli {
@@ -32,6 +34,9 @@ enum Command {
         /// Model role from the config (triage, assistant, research)
         #[arg(long, default_value = "assistant")]
         role: String,
+        /// Ask as this user (default: the only user account)
+        #[arg(long)]
+        user: Option<String>,
         /// The request
         #[arg(required = true, num_args = 1..)]
         prompt: Vec<String>,
@@ -40,6 +45,9 @@ enum Command {
     History {
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Whose jobs (default: the only user account)
+        #[arg(long)]
+        user: Option<String>,
     },
     /// Token use and estimated cost over a period
     Usage {
@@ -56,13 +64,73 @@ enum Command {
         limit: usize,
     },
     /// List schedules (create them by asking, e.g. "every weekday at 7, ...")
-    Schedules,
+    Schedules {
+        /// Whose schedules (default: the only user account)
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Manage accounts (the dashboard's admin page does the same)
+    Users {
+        #[command(subcommand)]
+        command: UsersCommand,
+    },
     /// Run the service: dashboard and HTTP API, scheduler (plus Matrix if built with it)
     Serve,
-    /// Log in to each configured email account and count its messages (no model calls)
-    EmailCheck,
+    /// Log in to each of a user's email accounts and count messages (no model calls)
+    EmailCheck {
+        #[arg(long)]
+        user: Option<String>,
+    },
     /// Print the effective configuration
     Config,
+}
+
+#[derive(Subcommand)]
+enum UsersCommand {
+    /// List accounts
+    List,
+    /// Create an account and print a one-time link to set its password
+    Invite {
+        username: String,
+        /// Their name (default: the username)
+        #[arg(long)]
+        name: Option<String>,
+        /// Let them control Home Assistant
+        #[arg(long)]
+        ha: bool,
+        /// How the dashboard is reached, for the link
+        #[arg(
+            long,
+            env = "JEEVES_PUBLIC_URL",
+            default_value = "http://127.0.0.1:8080"
+        )]
+        base_url: String,
+    },
+    /// Print a one-time link to set a new password (also for accounts that never had one)
+    Reset {
+        username: String,
+        #[arg(
+            long,
+            env = "JEEVES_PUBLIC_URL",
+            default_value = "http://127.0.0.1:8080"
+        )]
+        base_url: String,
+    },
+    Rename {
+        username: String,
+        new_username: String,
+    },
+    /// Sign out and block an account (its data stays)
+    Disable {
+        username: String,
+    },
+    Enable {
+        username: String,
+    },
+    /// Move the single-user setup (Neutrino in .env, [[email.accounts]]) into a user's encrypted settings
+    ImportEnv {
+        username: String,
+    },
 }
 
 /// Asks on the terminal. Only used when stdin is a terminal; otherwise
@@ -115,13 +183,16 @@ async fn main() -> Result<()> {
     let config = Config::load(cli.config.as_deref())?;
 
     match cli.command {
-        Command::Ask { role, prompt } => ask(config, role, prompt.join(" ")).await,
+        Command::Ask { role, user, prompt } => {
+            ask(config, role, user.as_deref(), prompt.join(" ")).await
+        }
         Command::Serve => serve(config).await,
-        Command::History { limit } => history(&config, limit),
-        Command::Schedules => list_schedules(config),
+        Command::History { limit, user } => history(&config, limit, user.as_deref()),
+        Command::Schedules { user } => list_schedules(config, user.as_deref()),
+        Command::Users { command } => users_command(&config, command),
         Command::Usage { days } => usage(&config, days),
         Command::Audit { job, limit } => audit(&config, job.as_deref(), limit),
-        Command::EmailCheck => email_check(&config).await,
+        Command::EmailCheck { user } => email_check(&config, user.as_deref()).await,
         Command::Config => {
             print!("{}", toml::to_string_pretty(&config)?);
             Ok(())
@@ -178,64 +249,51 @@ fn schedules(
     Arc::new(Schedules::new(store.clone(), config.clone(), sun))
 }
 
-/// Connects to Neutrino if it is configured, checking the token once.
-async fn connect_neutrino(
-    config: &Config,
-    store: &Arc<Store>,
-) -> Result<Option<Arc<jeeves_neutrino::Neutrino>>> {
-    let Some(n) = jeeves_neutrino::Neutrino::from_env(&config.neutrino, store.clone())? else {
-        tracing::info!(
-            "Neutrino not configured (set {} and {})",
-            config.neutrino.url_env,
-            config.neutrino.token_env
+fn secrets(store: &Arc<Store>) -> Result<Arc<jeeves_core::Secrets>> {
+    let sbox = jeeves_core::SecretBox::from_env()?;
+    if sbox.is_none() {
+        tracing::warn!(
+            "{} is not set: users can't store Neutrino or email credentials",
+            jeeves_core::secrets::KEY_ENV
         );
-        return Ok(None);
-    };
-    match (n.calendars().await, n.task_lists().await) {
-        (Ok(c), Ok(l)) => {
-            tracing::info!(
-                calendars = c.len(),
-                task_lists = l.len(),
-                "Neutrino connected"
-            )
-        }
-        (Err(e), _) | (_, Err(e)) => {
-            tracing::warn!(error = %format!("{e:#}"), "Neutrino not reachable or token limited")
-        }
     }
-    Ok(Some(Arc::new(n)))
+    Ok(Arc::new(jeeves_core::Secrets::new(store.clone(), sbox)))
 }
 
-/// Email questions, if any accounts are configured.
-fn connect_email(
-    config: &Arc<Config>,
-    llm: &Arc<dyn jeeves_llm::LlmBackend>,
-    store: &Arc<Store>,
-) -> Result<Option<Arc<jeeves_email::Email>>> {
-    let email = jeeves_email::Email::from_config(config.clone(), llm.clone(), store.clone())?;
-    match &email {
-        Some(e) => tracing::info!(accounts = ?e.account_names(), "email configured"),
-        None => tracing::info!("email not configured (no [[email.accounts]])"),
+/// The single-user setup is now per user; say how to move it.
+fn warn_legacy_setup(config: &Config) {
+    let neutrino = std::env::var(&config.neutrino.token_env).is_ok_and(|v| !v.trim().is_empty());
+    if neutrino || !config.email.accounts.is_empty() {
+        tracing::warn!(
+            "Neutrino in .env and [[email.accounts]] in jeeves.toml are no longer used directly: \
+             run `jeeves users import-env <username>` once to move them into that user's settings"
+        );
     }
-    Ok(email.map(Arc::new))
 }
 
-async fn email_check(config: &Config) -> Result<()> {
-    let Some(accounts) = jeeves_email::Email::imap_accounts(config)? else {
-        println!("No email accounts configured: add [[email.accounts]] to jeeves.toml.");
+async fn email_check(config: &Config, user: Option<&str>) -> Result<()> {
+    let store = Arc::new(open_store(config)?);
+    let user = users::pick_user(&store, user)?;
+    let creds = secrets(&store)?.load(&user.id)?.email;
+    if creds.is_empty() {
+        println!(
+            "{} has no email accounts (add them on the Settings page).",
+            user.username
+        );
         return Ok(());
-    };
+    }
     let mut failed = false;
-    for (account, cfg) in accounts.iter().zip(&config.email.accounts) {
+    for c in &creds {
+        let account = jeeves_email::ImapAccount::new(users::email_account(c), c.password.clone());
         match account.check().await {
             Ok(boxes) => {
                 for (mailbox, count) in boxes {
-                    println!("{}: {mailbox}: {count} messages", cfg.name);
+                    println!("{}: {mailbox}: {count} messages", c.name);
                 }
             }
             Err(e) => {
                 failed = true;
-                println!("{}: FAILED: {e:#}", cfg.name);
+                println!("{}: FAILED: {e:#}", c.name);
             }
         }
     }
@@ -245,25 +303,92 @@ async fn email_check(config: &Config) -> Result<()> {
     Ok(())
 }
 
-fn tool_registry(
-    ha: &Option<Arc<jeeves_ha::Ha>>,
-    neutrino: &Option<Arc<jeeves_neutrino::Neutrino>>,
-    email: &Option<Arc<jeeves_email::Email>>,
-    schedules: &Arc<Schedules>,
-) -> Result<ToolRegistry> {
-    let mut tools = ToolRegistry::new();
-    jeeves_tools::register_builtin(&mut tools)?;
-    jeeves_tools::schedule::register(&mut tools, schedules.clone())?;
-    if let Some(ha) = ha {
-        jeeves_ha::register(&mut tools, ha.clone())?;
+fn users_command(config: &Config, command: UsersCommand) -> Result<()> {
+    let store = Arc::new(open_store(config)?);
+    let by_name = |name: &str| {
+        store
+            .user_by_name(name)?
+            .with_context(|| format!("no user named {name}"))
+    };
+    match command {
+        UsersCommand::List => {
+            for u in store.users()? {
+                println!(
+                    "{:<20} {:<6} {:<9} ha:{:<4} {}{}",
+                    u.username,
+                    u.role,
+                    u.status,
+                    if u.ha_allowed { "yes" } else { "no" },
+                    u.display_name,
+                    if u.password_hash.is_none() && !u.is_admin() {
+                        "  (no web password yet)"
+                    } else {
+                        ""
+                    },
+                );
+            }
+        }
+        UsersCommand::Invite {
+            username,
+            name,
+            ha,
+            base_url,
+        } => {
+            let username = username.to_ascii_lowercase();
+            jeeves_core::accounts::check_username(&username)?;
+            let id = store.create_user(&jeeves_core::NewUser {
+                username: &username,
+                display_name: name.as_deref().unwrap_or(&username),
+                role: jeeves_core::store::ROLE_USER,
+                status: "invited",
+                ha_allowed: ha,
+                ..Default::default()
+            })?;
+            let user = store.user(&id)?.context("new user vanished")?;
+            println!("{}", users::make_link(&store, &user, "invite", &base_url)?);
+        }
+        UsersCommand::Reset { username, base_url } => {
+            let user = by_name(&username)?;
+            if user.is_admin() {
+                anyhow::bail!("the admin password is {} in .env", config.web.password_env);
+            }
+            let kind = if user.status == "invited" {
+                "invite"
+            } else {
+                "reset"
+            };
+            println!("{}", users::make_link(&store, &user, kind, &base_url)?);
+        }
+        UsersCommand::Rename {
+            username,
+            new_username,
+        } => {
+            let new_username = new_username.to_ascii_lowercase();
+            jeeves_core::accounts::check_username(&new_username)?;
+            store.rename_user(&by_name(&username)?.id, &new_username)?;
+            println!("{username} is now {new_username}");
+        }
+        UsersCommand::Disable { username } => {
+            store.set_user_status(&by_name(&username)?.id, "disabled")?;
+            println!("{username} disabled");
+        }
+        UsersCommand::Enable { username } => {
+            store.set_user_status(&by_name(&username)?.id, "active")?;
+            println!("{username} enabled");
+        }
+        UsersCommand::ImportEnv { username } => {
+            let user = users::pick_user(&store, Some(&username))?;
+            let secrets = secrets(&store)?;
+            for what in users::import_env(config, &secrets, &user)? {
+                println!("imported {what}");
+            }
+            println!(
+                "Done. You can now remove them from .env and jeeves.toml; {} keeps them, encrypted.",
+                user.username
+            );
+        }
     }
-    if let Some(n) = neutrino {
-        jeeves_neutrino::register(&mut tools, n.clone())?;
-    }
-    if let Some(e) = email {
-        jeeves_email::register(&mut tools, e.clone())?;
-    }
-    Ok(tools)
+    Ok(())
 }
 
 /// Push notifications to the iOS app, if the APNs key is configured.
@@ -285,17 +410,19 @@ fn push_notifier(
 }
 
 async fn serve(config: Config) -> Result<()> {
-    let password_var = &config.web.password_env;
-    let password = std::env::var(password_var)
+    let password_var = config.web.password_env.clone();
+    let password = std::env::var(&password_var)
         .ok()
         .filter(|p| !p.is_empty())
-        .with_context(|| format!("set {password_var} to the dashboard password"))?;
-    let password = jeeves_web::auth::Password::new(&password)
-        .with_context(|| format!("checking {password_var}"))?;
+        .with_context(|| format!("set {password_var} to the admin password"))?;
 
     let config = Arc::new(config);
     let llm: Arc<dyn jeeves_llm::LlmBackend> = Arc::new(claude_client(&config)?);
     let store = Arc::new(open_store(&config)?);
+    users::ensure_admin(&store, &password)
+        .with_context(|| format!("setting up the admin account from {password_var}"))?;
+    let secrets = secrets(&store)?;
+    warn_legacy_setup(&config);
     let interrupted = store.fail_interrupted_jobs()?;
     if !interrupted.is_empty() {
         tracing::warn!(
@@ -305,18 +432,25 @@ async fn serve(config: Config) -> Result<()> {
     }
 
     let ha = connect_ha(&config).await?;
-    let neutrino = connect_neutrino(&config, &store).await?;
-    let email = connect_email(&config, &llm, &store)?;
     let schedules = schedules(&config, &store, &ha);
     let push = push_notifier(&config, &store)?;
+    let tools = Arc::new(users::UserTools::new(
+        config.clone(),
+        store.clone(),
+        llm.clone(),
+        secrets.clone(),
+        ha.clone(),
+        schedules.clone(),
+    ));
     // Each interface passes its own confirmer per job; this default is unused.
     let mut agent = Agent::new(
         llm.clone(),
-        Arc::new(tool_registry(&ha, &neutrino, &email, &schedules)?),
+        Arc::new(ToolRegistry::new()),
         store.clone(),
         config.clone(),
         Arc::new(DenyAll),
-    );
+    )
+    .with_tool_source(tools);
     if let Some(push) = &push {
         agent = agent.with_notifier(push.clone());
     }
@@ -366,8 +500,13 @@ async fn serve(config: Config) -> Result<()> {
         store: store.clone(),
         config: config.clone(),
         confirmations,
-        password,
         scheduler: config.scheduler.enabled.then_some(scheduler),
+        secrets,
+        checker: Some(Arc::new(users::Checker {
+            config: config.clone(),
+            store: store.clone(),
+        })),
+        limiter: Default::default(),
     });
     let web = jeeves_web::serve(web_state, &config.web.listen);
     eprintln!("jeeves: dashboard on http://{}", config.web.listen);
@@ -393,7 +532,11 @@ async fn matrix_channel(config: &Arc<Config>, dispatcher: Dispatcher) -> Result<
         return std::future::pending().await;
     };
     let channel = jeeves_matrix::MatrixChannel::connect(&matrix_config).await?;
-    let chat = jeeves_core::ChatService::new(dispatcher, config.clone(), channel.sink());
+    let store = open_store(config)?;
+    let account = users::pick_user(&store, matrix_config.account.as_deref())
+        .context("the Jeeves account for Matrix ([matrix] account)")?;
+    let chat =
+        jeeves_core::ChatService::new(account.id, dispatcher, config.clone(), channel.sink());
     eprintln!("jeeves: serving Matrix as {}", matrix_config.user_id);
     channel.run(chat).await
 }
@@ -431,14 +574,20 @@ async fn shutdown_signal() {
     }
 }
 
-async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
+async fn ask(config: Config, role: String, user: Option<&str>, prompt: String) -> Result<()> {
     let client: Arc<dyn jeeves_llm::LlmBackend> = Arc::new(claude_client(&config)?);
     let config = Arc::new(config);
     let store = Arc::new(open_store(&config)?);
+    let user = users::pick_user(&store, user)?;
     let ha = connect_ha(&config).await?;
-    let neutrino = connect_neutrino(&config, &store).await?;
-    let email = connect_email(&config, &client, &store)?;
-    let tools = tool_registry(&ha, &neutrino, &email, &schedules(&config, &store, &ha))?;
+    let tools = Arc::new(users::UserTools::new(
+        config.clone(),
+        store.clone(),
+        client.clone(),
+        secrets(&store)?,
+        ha.clone(),
+        schedules(&config, &store, &ha),
+    ));
 
     let confirmer: Arc<dyn Confirmer> = if std::io::stdin().is_terminal() {
         Arc::new(TerminalConfirmer)
@@ -446,13 +595,21 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
         Arc::new(DenyAll)
     };
 
-    let agent = Agent::new(client, Arc::new(tools), store, config, confirmer);
+    let agent = Agent::new(
+        client,
+        Arc::new(ToolRegistry::new()),
+        store,
+        config,
+        confirmer,
+    )
+    .with_tool_source(tools);
 
     let out = agent
         .run(RunRequest {
             role,
             prompt,
             source: "cli".into(),
+            user_id: user.id,
             ..Default::default()
         })
         .await?;
@@ -511,10 +668,11 @@ fn cost_label(t: &UsageTotals) -> String {
     }
 }
 
-fn list_schedules(config: Config) -> Result<()> {
+fn list_schedules(config: Config, user: Option<&str>) -> Result<()> {
     let config = Arc::new(config);
     let store = Arc::new(open_store(&config)?);
-    let list = Schedules::new(store, config, None).list()?;
+    let user = users::pick_user(&store, user)?;
+    let list = Schedules::new(store, config, None).list(&user.id)?;
     if list.is_empty() {
         println!("No schedules. Ask Jeeves for one, e.g. \"every weekday at 7, summarise ...\".");
     }
@@ -550,9 +708,10 @@ fn list_schedules(config: Config) -> Result<()> {
     Ok(())
 }
 
-fn history(config: &Config, limit: usize) -> Result<()> {
+fn history(config: &Config, limit: usize, user: Option<&str>) -> Result<()> {
     let store = open_store(config)?;
-    for job in store.recent_jobs(limit)? {
+    let user = users::pick_user(&store, user)?;
+    for job in store.recent_jobs(&user.id, limit)? {
         let usage = store.usage_totals(Some(&job.id), None)?;
         println!(
             "{}  {:<9}  {:<9}  {:>7} tok  {:>8}  {}  {}",
@@ -607,7 +766,7 @@ fn usage(config: &Config, days: Option<u32>) -> Result<()> {
 
 fn audit(config: &Config, job: Option<&str>, limit: usize) -> Result<()> {
     let store = open_store(config)?;
-    for row in store.audit_entries(job, limit)? {
+    for row in store.audit_entries(None, job, limit)? {
         let e = &row.entry;
         println!(
             "{}  {:<10}  {:<6}  {:<16}  {}{}\n    in:  {}\n    out: {}",

@@ -475,6 +475,9 @@ pub struct MatrixConfig {
     pub state_dir: PathBuf,
     #[serde(default = "default_matrix_device_name")]
     pub device_name: String,
+    /// The Jeeves account the room acts for (default: the only user).
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 fn default_matrix_password_env() -> String {

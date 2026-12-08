@@ -284,7 +284,7 @@ async fn read_tool_runs_without_confirmation() {
         "both results in one user message"
     );
 
-    let audit = h.store.audit_entries(Some(&out.job_id), 10).unwrap();
+    let audit = h.store.audit_entries(None, Some(&out.job_id), 10).unwrap();
     assert_eq!(audit.len(), 2);
     assert!(
         audit
@@ -315,7 +315,7 @@ async fn sensitive_tool_declined_is_not_run() {
     assert_eq!(result["is_error"], true);
     assert_eq!(result["content"], "The user declined this action.");
 
-    let audit = &h.store.audit_entries(Some(&out.job_id), 10).unwrap()[0].entry;
+    let audit = &h.store.audit_entries(None, Some(&out.job_id), 10).unwrap()[0].entry;
     assert_eq!(audit.decision.as_deref(), Some("declined"));
     assert_eq!(audit.class.as_deref(), Some("sensitive"));
     assert_eq!(audit.input.as_deref(), Some(r#"{"door":"front"}"#));
@@ -327,7 +327,7 @@ async fn sensitive_tool_confirmed_runs() {
     let h = harness(unlock_script(), vec![unlock.clone()], Arc::new(AllowAll));
     let out = h.agent.run(ask("unlock the front door")).await.unwrap();
     assert_eq!(unlock.calls.load(Ordering::SeqCst), 1);
-    let audit = &h.store.audit_entries(Some(&out.job_id), 10).unwrap()[0].entry;
+    let audit = &h.store.audit_entries(None, Some(&out.job_id), 10).unwrap()[0].entry;
     assert_eq!(audit.decision.as_deref(), Some("confirmed"));
 }
 
@@ -421,7 +421,7 @@ async fn too_many_pauses_fails_the_job() {
     let h = harness_with(config, vec![pause(), pause()], vec![], Arc::new(DenyAll));
     let err = h.agent.run(ask("x")).await.unwrap_err();
     assert!(format!("{err:#}").contains("still paused"));
-    let job = &h.store.recent_jobs(1).unwrap()[0];
+    let job = &h.store.recent_jobs("", 1).unwrap()[0];
     assert_eq!(job.status, "failed");
     assert!(job.error.as_deref().unwrap().contains("still paused"));
 }
@@ -478,7 +478,7 @@ async fn unknown_role_is_rejected_before_any_call() {
         .unwrap_err();
     assert!(err.to_string().contains("unknown role 'chef'"));
     assert!(h.llm.requests().is_empty());
-    assert!(h.store.recent_jobs(5).unwrap().is_empty());
+    assert!(h.store.recent_jobs("", 5).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -505,7 +505,7 @@ async fn server_tool_calls_are_audited() {
     );
     let out = h.agent.run(ask("search")).await.unwrap();
 
-    let mut entries = h.store.audit_entries(Some(&out.job_id), 10).unwrap();
+    let mut entries = h.store.audit_entries(None, Some(&out.job_id), 10).unwrap();
     entries.reverse();
     let summary: Vec<_> = entries
         .iter()

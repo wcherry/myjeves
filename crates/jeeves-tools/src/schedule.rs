@@ -142,17 +142,20 @@ impl Tool for CreateSchedule {
         let spec = Spec::from_value(input.get("when").context("when is required")?)?;
         let view = self
             .0
-            .create(NewSchedule {
-                title: str_field(&input, "title").context("title is required")?,
-                prompt: str_field(&input, "prompt").context("prompt is required")?,
-                kind: parse_kind(&input)?.context("kind is required")?,
-                spec,
-                catch_up: input
-                    .get("catch_up")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                created_by_job: Some(ctx.job_id.clone()),
-            })
+            .create(
+                &ctx.user_id,
+                NewSchedule {
+                    title: str_field(&input, "title").context("title is required")?,
+                    prompt: str_field(&input, "prompt").context("prompt is required")?,
+                    kind: parse_kind(&input)?.context("kind is required")?,
+                    spec,
+                    catch_up: input
+                        .get("catch_up")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    created_by_job: Some(ctx.job_id.clone()),
+                },
+            )
             .await?;
         Ok(with_preview(&self.0, &view).await.to_string())
     }
@@ -182,8 +185,8 @@ impl Tool for ListSchedules {
         true
     }
 
-    async fn call(&self, _input: Value, _ctx: &ToolContext) -> Result<String> {
-        let list: Vec<Value> = self.0.list()?.iter().map(summary).collect();
+    async fn call(&self, _input: Value, ctx: &ToolContext) -> Result<String> {
+        let list: Vec<Value> = self.0.list(&ctx.user_id)?.iter().map(summary).collect();
         Ok(json!({ "schedules": list }).to_string())
     }
 }
@@ -229,6 +232,7 @@ impl Tool for UpdateSchedule {
         let view = self
             .0
             .update(
+                &ctx.user_id,
                 &id,
                 SchedulePatch {
                     title: str_field(&input, "title"),
@@ -272,8 +276,8 @@ impl Tool for DeleteSchedule {
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<String> {
         refuse_in_scheduled_run(ctx)?;
         let id = str_field(&input, "id").context("id is required")?;
-        let title = self.0.get(&id)?.map(|v| v.row.title);
-        if !self.0.delete(&id)? {
+        let title = self.0.get(&ctx.user_id, &id)?.map(|v| v.row.title);
+        if !self.0.delete(&ctx.user_id, &id)? {
             bail!("no schedule with id {id}");
         }
         Ok(json!({"deleted": id, "title": title}).to_string())
@@ -297,6 +301,7 @@ mod tests {
         ToolContext {
             job_id: "job1".into(),
             source: source.into(),
+            user_id: "u".into(),
         }
     }
 
@@ -319,7 +324,12 @@ mod tests {
         assert_eq!(out["next_runs"].as_array().unwrap().len(), 3);
         assert!(out["next_runs"][0].as_str().unwrap().ends_with("07:00"));
         assert_eq!(
-            s.get(&id).unwrap().unwrap().row.created_by_job.as_deref(),
+            s.get("u", &id)
+                .unwrap()
+                .unwrap()
+                .row
+                .created_by_job
+                .as_deref(),
             Some("job1")
         );
 
@@ -347,7 +357,7 @@ mod tests {
             .call(json!({"id": id}), &ctx("web"))
             .await
             .unwrap();
-        assert!(s.list().unwrap().is_empty());
+        assert!(s.list("u").unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -366,6 +376,6 @@ mod tests {
         let mut fast = base;
         fast["when"] = json!({"type": "every", "minutes": 5});
         assert!(create.call(fast, &ctx("web")).await.is_err());
-        assert!(s.list().unwrap().is_empty());
+        assert!(s.list("u").unwrap().is_empty());
     }
 }

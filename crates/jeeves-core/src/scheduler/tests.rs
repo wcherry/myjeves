@@ -95,14 +95,17 @@ fn harness(responses: Vec<Option<&str>>) -> Harness {
 
 async fn create(h: &Harness, spec: Spec, catch_up: bool) -> String {
     h.schedules
-        .create(NewSchedule {
-            title: "Morning digest".into(),
-            prompt: "Summarise my print status".into(),
-            kind: JobKind::Interactive,
-            spec,
-            catch_up,
-            created_by_job: None,
-        })
+        .create(
+            "",
+            NewSchedule {
+                title: "Morning digest".into(),
+                prompt: "Summarise my print status".into(),
+                kind: JobKind::Interactive,
+                spec,
+                catch_up,
+                created_by_job: None,
+            },
+        )
         .await
         .unwrap()
         .row
@@ -262,6 +265,7 @@ async fn paused_schedules_do_not_run_but_can_run_now() {
     let id = create(&h, Spec::Every { minutes: 120 }, true).await;
     h.schedules
         .update(
+            "",
             &id,
             SchedulePatch {
                 enabled: Some(false),
@@ -277,7 +281,7 @@ async fn paused_schedules_do_not_run_but_can_run_now() {
             .unwrap()
             .is_empty()
     );
-    let job = h.scheduler.run_now(&id).unwrap();
+    let job = h.scheduler.run_now("", &id).unwrap();
     let row = settled(&h, &id).await;
     assert_eq!(row.last_job_id.as_deref(), Some(job.as_str()));
     assert!(!row.enabled, "still paused");

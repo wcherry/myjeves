@@ -161,7 +161,145 @@ const MIGRATIONS: &[(&str, &str)] = &[
     );
     "#,
     ),
+    (
+        "0009_users",
+        r#"
+    -- Accounts. The admin manages users and nothing else; users have their
+    -- own jobs, schedules, tokens, devices and credentials.
+    CREATE TABLE users (
+        id            TEXT PRIMARY KEY NOT NULL,
+        username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        display_name  TEXT NOT NULL,
+        -- Argon2 (PHC string). NULL: can't log in on the web yet (invited,
+        -- or the pre-accounts owner until they set a password).
+        password_hash TEXT,
+        role          TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+        status        TEXT NOT NULL CHECK (status IN ('pending', 'invited', 'active', 'disabled')),
+        ha_allowed    INTEGER NOT NULL DEFAULT 0,
+        -- What someone asking for access wrote.
+        note          TEXT,
+        created_at    TEXT NOT NULL,
+        approved_at   TEXT
+    );
+
+    -- One-time links: `invite` (new account) or `reset` (new password).
+    CREATE TABLE invites (
+        token_hash TEXT PRIMARY KEY NOT NULL,
+        user_id    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        kind       TEXT NOT NULL CHECK (kind IN ('invite', 'reset')),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    );
+
+    -- Everything so far belonged to the one person using Jeeves: it becomes
+    -- the account `owner` (rename it with `jeeves users rename`). Its API
+    -- tokens keep working; it sets a web password from a reset link.
+    INSERT INTO users (id, username, display_name, role, status, ha_allowed, created_at, approved_at)
+    SELECT 'owner', 'owner', 'Owner', 'user', 'active', 1,
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE EXISTS (SELECT 1 FROM jobs) OR EXISTS (SELECT 1 FROM api_tokens)
+       OR EXISTS (SELECT 1 FROM schedules);
+
+    ALTER TABLE jobs ADD COLUMN user_id TEXT;
+    ALTER TABLE schedules ADD COLUMN user_id TEXT;
+    ALTER TABLE api_tokens ADD COLUMN user_id TEXT;
+    ALTER TABLE created_items ADD COLUMN user_id TEXT;
+    ALTER TABLE llm_calls ADD COLUMN user_id TEXT;
+    UPDATE jobs SET user_id = 'owner';
+    UPDATE schedules SET user_id = 'owner';
+    UPDATE api_tokens SET user_id = 'owner';
+    UPDATE created_items SET user_id = 'owner';
+    UPDATE llm_calls SET user_id = 'owner';
+    CREATE INDEX idx_jobs_user ON jobs (user_id, created_at);
+    CREATE INDEX idx_schedules_user ON schedules (user_id);
+    CREATE INDEX idx_llm_calls_user ON llm_calls (user_id, ts);
+
+    -- Sessions now belong to a user; the old shared-password ones end.
+    DROP TABLE web_sessions;
+    CREATE TABLE web_sessions (
+        token_hash TEXT PRIMARY KEY NOT NULL,
+        user_id    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    );
+
+    -- Each user's credentials (Neutrino token, email passwords) as one
+    -- AES-256-GCM blob under the server key (see `secrets`).
+    CREATE TABLE user_secrets (
+        user_id    TEXT PRIMARY KEY NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        blob       BLOB NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    "#,
+    ),
 ];
+
+/// Account roles.
+pub const ROLE_ADMIN: &str = "admin";
+pub const ROLE_USER: &str = "user";
+
+/// An account. `password_hash` is never shown anywhere.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserRow {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub password_hash: Option<String>,
+    /// `admin` or `user`.
+    pub role: String,
+    /// `pending` (asked for access), `invited`, `active` or `disabled`.
+    pub status: String,
+    pub ha_allowed: bool,
+    pub note: Option<String>,
+    pub created_at: String,
+    pub approved_at: Option<String>,
+}
+
+impl UserRow {
+    pub fn is_admin(&self) -> bool {
+        self.role == ROLE_ADMIN
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.status == "active"
+    }
+}
+
+const USER_COLUMNS: &str = "id, username, display_name, password_hash, role, status, ha_allowed, note, created_at, approved_at";
+
+fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
+    Ok(UserRow {
+        id: r.get(0)?,
+        username: r.get(1)?,
+        display_name: r.get(2)?,
+        password_hash: r.get(3)?,
+        role: r.get(4)?,
+        status: r.get(5)?,
+        ha_allowed: r.get(6)?,
+        note: r.get(7)?,
+        created_at: r.get(8)?,
+        approved_at: r.get(9)?,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewUser<'a> {
+    pub username: &'a str,
+    pub display_name: &'a str,
+    pub password_hash: Option<&'a str>,
+    pub role: &'a str,
+    pub status: &'a str,
+    pub ha_allowed: bool,
+    pub note: Option<&'a str>,
+}
+
+/// A one-time link that is still usable.
+#[derive(Debug, Clone)]
+pub struct InviteRow {
+    pub kind: String,
+    pub expires_at: String,
+    pub user: UserRow,
+}
 
 /// A phone that gets push notifications. It belongs to the API token it
 /// registered with; revoking the token stops its notifications.
@@ -184,7 +322,7 @@ pub struct ApiTokenRow {
 }
 
 /// Columns read into a `JobRow`, in `job_from_row` order.
-const JOB_COLUMNS: &str = "id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at, schedule_id, retry_of";
+const JOB_COLUMNS: &str = "id, kind, source, role, prompt, conversation, status, result, error, created_at, finished_at, schedule_id, retry_of, user_id";
 
 /// Longest tool output kept in the audit log.
 const AUDIT_OUTPUT_LIMIT: usize = 4000;
@@ -207,6 +345,7 @@ fn truncate(s: &str, max: usize) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct NewJob<'a> {
     pub id: &'a str,
+    pub user_id: &'a str,
     pub kind: &'a str,
     pub source: &'a str,
     pub role: &'a str,
@@ -233,6 +372,7 @@ pub struct JobRow {
     pub schedule_id: Option<String>,
     /// Job this one re-runs (after a restart interrupted it).
     pub retry_of: Option<String>,
+    pub user_id: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -315,6 +455,11 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<()> {
+        self.migrate_until(None)
+    }
+
+    /// Applies migrations up to and including `last` (all when `None`).
+    fn migrate_until(&self, last: Option<&str>) -> Result<()> {
         let mut conn = self.conn();
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -342,14 +487,17 @@ impl Store {
             )?;
             tx.commit()?;
             tracing::info!(migration = name, "applied database migration");
+            if last == Some(*name) {
+                break;
+            }
         }
         Ok(())
     }
 
     pub fn create_job(&self, job: &NewJob<'_>) -> Result<()> {
         self.conn().execute(
-            "INSERT INTO jobs (id, kind, source, role, prompt, conversation, status, created_at, schedule_id, retry_of)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
+            "INSERT INTO jobs (id, kind, source, role, prompt, conversation, status, created_at, schedule_id, retry_of, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10)",
             params![
                 job.id,
                 job.kind,
@@ -359,7 +507,8 @@ impl Store {
                 job.conversation,
                 now(),
                 job.schedule_id,
-                job.retry_of
+                job.retry_of,
+                job.user_id
             ],
         )?;
         Ok(())
@@ -393,28 +542,31 @@ impl Store {
             .optional()?)
     }
 
-    pub fn recent_jobs(&self, limit: usize) -> Result<Vec<JobRow>> {
+    /// A user's jobs, newest first.
+    pub fn recent_jobs(&self, user_id: &str, limit: usize) -> Result<Vec<JobRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
             "SELECT {JOB_COLUMNS}
-             FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?1"
+             FROM jobs WHERE user_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2"
         ))?;
-        let rows = stmt.query_map([limit as i64], job_from_row)?;
+        let rows = stmt.query_map(params![user_id, limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Recent jobs of one conversation (running ones too), newest first.
     pub fn recent_conversation_jobs(
         &self,
+        user_id: &str,
         conversation: &str,
         limit: usize,
     ) -> Result<Vec<JobRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
             "SELECT {JOB_COLUMNS}
-             FROM jobs WHERE conversation = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2"
+             FROM jobs WHERE user_id = ?1 AND conversation = ?2
+             ORDER BY created_at DESC, id DESC LIMIT ?3"
         ))?;
-        let rows = stmt.query_map(params![conversation, limit as i64], job_from_row)?;
+        let rows = stmt.query_map(params![user_id, conversation, limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -472,25 +624,28 @@ impl Store {
     /// event, task or reminder), so changing it later needs no confirmation.
     pub fn record_created(
         &self,
+        user_id: &str,
         system: &str,
         kind: &str,
         id: &str,
         job_id: Option<&str>,
     ) -> Result<()> {
         self.conn().execute(
-            "INSERT OR IGNORE INTO created_items (system, kind, id, job_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![system, kind, id, job_id, now()],
+            "INSERT OR IGNORE INTO created_items (system, kind, id, job_id, created_at, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![system, kind, id, job_id, now(), user_id],
         )?;
         Ok(())
     }
 
-    pub fn is_created(&self, system: &str, kind: &str, id: &str) -> Result<bool> {
+    /// Whether Jeeves created this item for `user_id`.
+    pub fn is_created(&self, user_id: &str, system: &str, kind: &str, id: &str) -> Result<bool> {
         Ok(self
             .conn()
             .query_row(
-                "SELECT 1 FROM created_items WHERE system = ?1 AND kind = ?2 AND id = ?3",
-                params![system, kind, id],
+                "SELECT 1 FROM created_items
+                 WHERE system = ?1 AND kind = ?2 AND id = ?3 AND user_id = ?4",
+                params![system, kind, id, user_id],
                 |_| Ok(()),
             )
             .optional()?
@@ -510,8 +665,8 @@ impl Store {
     pub fn create_schedule(&self, s: &ScheduleRow) -> Result<()> {
         self.conn().execute(
             "INSERT INTO schedules (id, title, prompt, kind, spec, catch_up, enabled, next_run_at,
-                                    failures, created_at, created_by_job)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+                                    failures, created_at, created_by_job, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11)",
             params![
                 s.id,
                 s.title,
@@ -522,7 +677,8 @@ impl Store {
                 s.enabled,
                 s.next_run_at,
                 s.created_at,
-                s.created_by_job
+                s.created_by_job,
+                s.user_id
             ],
         )?;
         Ok(())
@@ -566,20 +722,23 @@ impl Store {
             .optional()?)
     }
 
-    pub fn schedules(&self) -> Result<Vec<ScheduleRow>> {
+    /// A user's schedules.
+    pub fn schedules(&self, user_id: &str) -> Result<Vec<ScheduleRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
-            "SELECT {SCHEDULE_COLUMNS} FROM schedules
+            "SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE user_id = ?1
              ORDER BY enabled DESC, next_run_at IS NULL, next_run_at, created_at"
         ))?;
-        let rows = stmt.query_map([], schedule_from_row)?;
+        let rows = stmt.query_map([user_id], schedule_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn count_schedules(&self) -> Result<usize> {
-        let n: i64 = self
-            .conn()
-            .query_row("SELECT COUNT(*) FROM schedules", [], |r| r.get(0))?;
+    pub fn count_schedules(&self, user_id: &str) -> Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM schedules WHERE user_id = ?1",
+            [user_id],
+            |r| r.get(0),
+        )?;
         Ok(n as usize)
     }
 
@@ -589,6 +748,9 @@ impl Store {
         let mut stmt = conn.prepare(&format!(
             "SELECT {SCHEDULE_COLUMNS} FROM schedules
              WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1
+               -- A disabled account's schedules wait.
+               AND NOT EXISTS (SELECT 1 FROM users u
+                               WHERE u.id = schedules.user_id AND u.status <> 'active')
              ORDER BY next_run_at"
         ))?;
         let rows = stmt.query_map([at], schedule_from_row)?;
@@ -654,83 +816,135 @@ impl Store {
     /// first, at most `limit` of the most recent.
     pub fn conversation_jobs(
         &self,
+        user_id: &str,
         conversation: &str,
         since: &str,
         limit: usize,
     ) -> Result<Vec<JobRow>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            &format!("SELECT {JOB_COLUMNS}
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS}
              FROM jobs
-             WHERE conversation = ?1 AND created_at >= ?2 AND status <> 'running' AND result IS NOT NULL
-             ORDER BY created_at DESC, id DESC LIMIT ?3"),
+             WHERE user_id = ?1 AND conversation = ?2 AND created_at >= ?3
+               AND status <> 'running' AND result IS NOT NULL
+             ORDER BY created_at DESC, id DESC LIMIT ?4"
+        ))?;
+        let rows = stmt.query_map(
+            params![user_id, conversation, since, limit as i64],
+            job_from_row,
         )?;
-        let rows = stmt.query_map(params![conversation, since, limit as i64], job_from_row)?;
         let mut jobs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         jobs.reverse();
         Ok(jobs)
     }
 
-    pub fn create_web_session(&self, token_hash: &str, expires_at: &str) -> Result<()> {
+    pub fn create_web_session(
+        &self,
+        user_id: &str,
+        token_hash: &str,
+        expires_at: &str,
+    ) -> Result<()> {
         let conn = self.conn();
         conn.execute("DELETE FROM web_sessions WHERE expires_at < ?1", [now()])?;
         conn.execute(
-            "INSERT INTO web_sessions (token_hash, created_at, expires_at) VALUES (?1, ?2, ?3)",
-            params![token_hash, now(), expires_at],
+            "INSERT INTO web_sessions (token_hash, user_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, user_id, now(), expires_at],
         )?;
         Ok(())
     }
 
-    /// Whether a session exists and has not expired.
-    pub fn web_session_valid(&self, token_hash: &str) -> Result<bool> {
+    /// The active user of an unexpired session.
+    pub fn web_session_user(&self, token_hash: &str) -> Result<Option<UserRow>> {
+        let cols = USER_COLUMNS
+            .split(", ")
+            .map(|c| format!("u.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         Ok(self
             .conn()
             .query_row(
-                "SELECT 1 FROM web_sessions WHERE token_hash = ?1 AND expires_at > ?2",
+                &format!(
+                    "SELECT {cols} FROM web_sessions s JOIN users u ON u.id = s.user_id
+                     WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.status = 'active'"
+                ),
                 params![token_hash, now()],
-                |_| Ok(()),
+                user_from_row,
             )
-            .optional()?
-            .is_some())
+            .optional()?)
     }
 
-    /// Stores a new API token (by hash) and returns its id.
-    pub fn create_api_token(&self, name: &str, token_hash: &str) -> Result<String> {
+    /// Ends every session of a user (password reset, disabled account).
+    pub fn delete_user_sessions(&self, user_id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM web_sessions WHERE user_id = ?1", [user_id])?;
+        Ok(())
+    }
+
+    /// Stores a new API token (by hash) for a user and returns its id.
+    pub fn create_api_token(&self, user_id: &str, name: &str, token_hash: &str) -> Result<String> {
         let id = uuid::Uuid::now_v7().to_string();
         self.conn().execute(
-            "INSERT INTO api_tokens (id, name, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, name, token_hash, now()],
+            "INSERT INTO api_tokens (id, name, token_hash, created_at, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, token_hash, now(), user_id],
         )?;
         Ok(id)
     }
 
-    /// The id of an unrevoked token with this hash, noting the use.
-    pub fn use_api_token(&self, token_hash: &str) -> Result<Option<String>> {
+    /// The token id and active user of an unrevoked token with this hash,
+    /// noting the use.
+    pub fn use_api_token(&self, token_hash: &str) -> Result<Option<(String, UserRow)>> {
         let conn = self.conn();
-        let id: Option<String> = conn
+        let cols = USER_COLUMNS
+            .split(", ")
+            .map(|c| format!("u.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let found = conn
             .query_row(
-                "SELECT id FROM api_tokens WHERE token_hash = ?1 AND revoked_at IS NULL",
+                &format!(
+                    "SELECT t.id, {cols} FROM api_tokens t JOIN users u ON u.id = t.user_id
+                     WHERE t.token_hash = ?1 AND t.revoked_at IS NULL AND u.status = 'active'
+                       AND u.role = 'user'"
+                ),
                 [token_hash],
-                |r| r.get(0),
+                |r| {
+                    let id: String = r.get(0)?;
+                    // The user columns follow the token id.
+                    let user = UserRow {
+                        id: r.get(1)?,
+                        username: r.get(2)?,
+                        display_name: r.get(3)?,
+                        password_hash: r.get(4)?,
+                        role: r.get(5)?,
+                        status: r.get(6)?,
+                        ha_allowed: r.get(7)?,
+                        note: r.get(8)?,
+                        created_at: r.get(9)?,
+                        approved_at: r.get(10)?,
+                    };
+                    Ok((id, user))
+                },
             )
             .optional()?;
-        if let Some(id) = &id {
+        if let Some((id, _)) = &found {
             conn.execute(
                 "UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1",
                 params![id, now()],
             )?;
         }
-        Ok(id)
+        Ok(found)
     }
 
-    /// All tokens, newest first.
-    pub fn api_tokens(&self) -> Result<Vec<ApiTokenRow>> {
+    /// A user's tokens, newest first.
+    pub fn api_tokens(&self, user_id: &str) -> Result<Vec<ApiTokenRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, created_at, last_used_at, revoked_at FROM api_tokens
-             ORDER BY created_at DESC, id DESC",
+             WHERE user_id = ?1 ORDER BY created_at DESC, id DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([user_id], |r| {
             Ok(ApiTokenRow {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -742,11 +956,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Revokes a token; `false` if there is no such unrevoked token.
-    pub fn revoke_api_token(&self, id: &str) -> Result<bool> {
+    /// Revokes one of a user's tokens; `false` if they have no such
+    /// unrevoked token.
+    pub fn revoke_api_token(&self, user_id: &str, id: &str) -> Result<bool> {
         Ok(self.conn().execute(
-            "UPDATE api_tokens SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
-            params![id, now()],
+            "UPDATE api_tokens SET revoked_at = ?2
+             WHERE id = ?1 AND user_id = ?3 AND revoked_at IS NULL",
+            params![id, now(), user_id],
         )? > 0)
     }
 
@@ -779,15 +995,17 @@ impl Store {
         Ok(())
     }
 
-    /// Devices whose API token is still valid.
-    pub fn push_devices(&self) -> Result<Vec<PushDevice>> {
+    /// A user's devices whose API token is still valid.
+    pub fn push_devices(&self, user_id: &str) -> Result<Vec<PushDevice>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT d.apns_token, d.name, d.environment FROM push_devices d
              JOIN api_tokens t ON t.id = d.token_id
-             WHERE t.revoked_at IS NULL ORDER BY d.created_at",
+             JOIN users u ON u.id = t.user_id
+             WHERE t.revoked_at IS NULL AND t.user_id = ?1 AND u.status = 'active'
+             ORDER BY d.created_at",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([user_id], |r| {
             Ok(PushDevice {
                 apns_token: r.get(0)?,
                 name: r.get(1)?,
@@ -801,6 +1019,234 @@ impl Store {
         self.conn().execute(
             "DELETE FROM web_sessions WHERE token_hash = ?1",
             [token_hash],
+        )?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- users
+
+    /// Creates an account and returns its id.
+    pub fn create_user(&self, u: &NewUser<'_>) -> Result<String> {
+        let id = uuid::Uuid::now_v7().to_string();
+        let approved = (u.status == "active").then(now);
+        self.conn()
+            .execute(
+                "INSERT INTO users (id, username, display_name, password_hash, role, status,
+                                    ha_allowed, note, created_at, approved_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    id,
+                    u.username,
+                    u.display_name,
+                    u.password_hash,
+                    u.role,
+                    u.status,
+                    u.ha_allowed,
+                    u.note,
+                    now(),
+                    approved
+                ],
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::SqliteFailure(f, _)
+                    if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    anyhow::anyhow!("the username '{}' is taken", u.username)
+                }
+                e => e.into(),
+            })?;
+        Ok(id)
+    }
+
+    pub fn user(&self, id: &str) -> Result<Option<UserRow>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?1"),
+                [id],
+                user_from_row,
+            )
+            .optional()?)
+    }
+
+    /// By username, ignoring case.
+    pub fn user_by_name(&self, username: &str) -> Result<Option<UserRow>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {USER_COLUMNS} FROM users WHERE username = ?1"),
+                [username],
+                user_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Every account: admins first, then by name.
+    pub fn users(&self) -> Result<Vec<UserRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {USER_COLUMNS} FROM users ORDER BY role = 'user', username"
+        ))?;
+        let rows = stmt.query_map([], user_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Activates, disables, ... an account. Leaving `active` ends its
+    /// sessions; becoming active the first time records the approval.
+    pub fn set_user_status(&self, id: &str, status: &str) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE users SET status = ?2,
+                    approved_at = CASE WHEN ?2 = 'active' AND approved_at IS NULL THEN ?3
+                                       ELSE approved_at END
+             WHERE id = ?1",
+            params![id, status, now()],
+        )? > 0;
+        if status != "active" {
+            self.delete_user_sessions(id)?;
+        }
+        Ok(changed)
+    }
+
+    pub fn set_user_password(&self, id: &str, password_hash: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE users SET password_hash = ?2 WHERE id = ?1",
+            params![id, password_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_ha_allowed(&self, id: &str, allowed: bool) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE users SET ha_allowed = ?2 WHERE id = ?1 AND role = 'user'",
+            params![id, allowed],
+        )? > 0)
+    }
+
+    pub fn rename_user(&self, id: &str, username: &str) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE users SET username = ?2 WHERE id = ?1",
+                params![id, username],
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::SqliteFailure(f, _)
+                    if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    anyhow::anyhow!("the username '{username}' is taken")
+                }
+                e => e.into(),
+            })?;
+        Ok(())
+    }
+
+    /// Deletes an account that never became active (a refused request or an
+    /// unused invite). Accounts with history are disabled instead.
+    pub fn delete_unused_user(&self, id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM users WHERE id = ?1 AND status IN ('pending', 'invited')
+               AND NOT EXISTS (SELECT 1 FROM jobs WHERE user_id = ?1)",
+            [id],
+        )? > 0)
+    }
+
+    /// Stores a one-time link for a user, replacing any earlier one.
+    pub fn create_invite(
+        &self,
+        user_id: &str,
+        kind: &str,
+        token_hash: &str,
+        expires_at: &str,
+    ) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM invites WHERE user_id = ?1", [user_id])?;
+        conn.execute(
+            "INSERT INTO invites (token_hash, user_id, kind, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![token_hash, user_id, kind, now(), expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// An unexpired link and its (not disabled) user.
+    pub fn invite(&self, token_hash: &str) -> Result<Option<InviteRow>> {
+        let row: Option<(String, String, String)> = self
+            .conn()
+            .query_row(
+                "SELECT i.kind, i.expires_at, i.user_id FROM invites i JOIN users u ON u.id = i.user_id
+                 WHERE i.token_hash = ?1 AND i.expires_at > ?2 AND u.status <> 'disabled'",
+                params![token_hash, now()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((kind, expires_at, user_id)) = row else {
+            return Ok(None);
+        };
+        Ok(self.user(&user_id)?.map(|user| InviteRow {
+            kind,
+            expires_at,
+            user,
+        }))
+    }
+
+    /// Uses a link: sets the password, activates an invited account, ends
+    /// old sessions. `false` if the link is gone (used, expired).
+    pub fn redeem_invite(&self, token_hash: &str, password_hash: &str) -> Result<bool> {
+        let Some(invite) = self.invite(token_hash)? else {
+            return Ok(false);
+        };
+        let id = &invite.user.id;
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            if tx.execute("DELETE FROM invites WHERE token_hash = ?1", [token_hash])? == 0 {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE users SET password_hash = ?2 WHERE id = ?1",
+                params![id, password_hash],
+            )?;
+            tx.execute(
+                "UPDATE users SET status = 'active', approved_at = COALESCE(approved_at, ?2)
+                 WHERE id = ?1 AND status = 'invited'",
+                params![id, now()],
+            )?;
+            tx.execute("DELETE FROM web_sessions WHERE user_id = ?1", [id])?;
+            tx.commit()?;
+        }
+        Ok(true)
+    }
+
+    /// A user's sealed credentials and when they last changed.
+    pub fn user_secret(&self, user_id: &str) -> Result<Option<(Vec<u8>, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT blob, updated_at FROM user_secrets WHERE user_id = ?1",
+                [user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// When a user's credentials last changed (cheap; for caches).
+    pub fn user_secret_updated(&self, user_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT updated_at FROM user_secrets WHERE user_id = ?1",
+                [user_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_user_secret(&self, user_id: &str, blob: &[u8]) -> Result<()> {
+        // Nanoseconds, so two saves in a row still read as a change.
+        let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        self.conn().execute(
+            "INSERT INTO user_secrets (user_id, blob, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (user_id) DO UPDATE SET blob = ?2, updated_at = ?3",
+            params![user_id, blob, at],
         )?;
         Ok(())
     }
@@ -831,9 +1277,11 @@ impl Store {
         Ok(out)
     }
 
+    /// Records a model call. The user is `user_id`, or else the job's.
     pub fn record_llm_call(
         &self,
         job_id: Option<&str>,
+        user_id: Option<&str>,
         resp: &MessagesResponse,
         cost_usd: Option<f64>,
     ) -> Result<()> {
@@ -841,8 +1289,9 @@ impl Store {
         self.conn().execute(
             "INSERT INTO llm_calls (ts, job_id, message_id, model, stop_reason, input_tokens, output_tokens,
                                     cache_creation_input_tokens, cache_read_input_tokens,
-                                    web_search_requests, web_fetch_requests, cost_usd)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                    web_search_requests, web_fetch_requests, cost_usd, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                     COALESCE(?13, (SELECT user_id FROM jobs WHERE id = ?2)))",
             params![
                 now(),
                 job_id,
@@ -856,6 +1305,7 @@ impl Store {
                 u.server_tool_use.web_search_requests as i64,
                 u.server_tool_use.web_fetch_requests as i64,
                 cost_usd,
+                user_id,
             ],
         )?;
         Ok(())
@@ -863,14 +1313,29 @@ impl Store {
 
     /// Token totals, for one job or for everything since `since` (RFC 3339).
     pub fn usage_totals(&self, job_id: Option<&str>, since: Option<&str>) -> Result<UsageTotals> {
+        self.usage_query(job_id, None, since)
+    }
+
+    /// One user's totals since `since`.
+    pub fn user_usage_totals(&self, user_id: &str, since: Option<&str>) -> Result<UsageTotals> {
+        self.usage_query(None, Some(user_id), since)
+    }
+
+    fn usage_query(
+        &self,
+        job_id: Option<&str>,
+        user_id: Option<&str>,
+        since: Option<&str>,
+    ) -> Result<UsageTotals> {
         Ok(self.conn().query_row(
             "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cache_creation_input_tokens), 0), COALESCE(SUM(cache_read_input_tokens), 0),
                     COALESCE(SUM(web_search_requests), 0), COALESCE(SUM(web_fetch_requests), 0),
                     COALESCE(SUM(cost_usd), 0.0), COUNT(*) - COUNT(cost_usd)
              FROM llm_calls
-             WHERE (?1 IS NULL OR job_id = ?1) AND (?2 IS NULL OR ts >= ?2)",
-            params![job_id, since],
+             WHERE (?1 IS NULL OR job_id = ?1) AND (?2 IS NULL OR ts >= ?2)
+               AND (?3 IS NULL OR user_id = ?3)",
+            params![job_id, since, user_id],
             |r| {
                 Ok(UsageTotals {
                     calls: r.get::<_, i64>(0)? as u64,
@@ -906,14 +1371,21 @@ impl Store {
         Ok(())
     }
 
-    /// Most recent audit entries first.
-    pub fn audit_entries(&self, job_id: Option<&str>, limit: usize) -> Result<Vec<AuditRow>> {
+    /// Most recent audit entries first: one job's, or all of a user's jobs'.
+    pub fn audit_entries(
+        &self,
+        user_id: Option<&str>,
+        job_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuditRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, ts, job_id, event, tool, class, decision, input, output, is_error
-             FROM audit_log WHERE (?1 IS NULL OR job_id = ?1) ORDER BY id DESC LIMIT ?2",
+            "SELECT a.id, a.ts, a.job_id, a.event, a.tool, a.class, a.decision, a.input, a.output, a.is_error
+             FROM audit_log a LEFT JOIN jobs j ON j.id = a.job_id
+             WHERE (?1 IS NULL OR a.job_id = ?1) AND (?3 IS NULL OR j.user_id = ?3)
+             ORDER BY a.id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![job_id, limit as i64], |r| {
+        let rows = stmt.query_map(params![job_id, limit as i64, user_id], |r| {
             Ok(AuditRow {
                 id: r.get(0)?,
                 ts: r.get(1)?,
@@ -948,11 +1420,12 @@ fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         finished_at: r.get(10)?,
         schedule_id: r.get(11)?,
         retry_of: r.get(12)?,
+        user_id: r.get::<_, Option<String>>(13)?.unwrap_or_default(),
     })
 }
 
 /// Columns read into a `ScheduleRow`, in `schedule_from_row` order.
-const SCHEDULE_COLUMNS: &str = "id, title, prompt, kind, spec, catch_up, enabled, next_run_at, last_run_at, last_job_id, last_status, failures, created_at, created_by_job";
+const SCHEDULE_COLUMNS: &str = "id, title, prompt, kind, spec, catch_up, enabled, next_run_at, last_run_at, last_job_id, last_status, failures, created_at, created_by_job, user_id";
 
 /// A stored schedule. `spec` is JSON (see `schedule::Spec`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -973,6 +1446,8 @@ pub struct ScheduleRow {
     pub failures: u32,
     pub created_at: String,
     pub created_by_job: Option<String>,
+    /// Owner: runs as this user.
+    pub user_id: String,
 }
 
 fn schedule_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
@@ -991,6 +1466,7 @@ fn schedule_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
         failures: r.get(11)?,
         created_at: r.get(12)?,
         created_by_job: r.get(13)?,
+        user_id: r.get::<_, Option<String>>(14)?.unwrap_or_default(),
     })
 }
 
@@ -1000,10 +1476,24 @@ mod tests {
     use jeeves_llm::Role;
     use serde_json::json;
 
+    fn user(store: &Store, name: &str) -> String {
+        store
+            .create_user(&NewUser {
+                username: name,
+                display_name: name,
+                password_hash: Some("x"),
+                role: ROLE_USER,
+                status: "active",
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
     fn job(store: &Store, id: &str) {
         store
             .create_job(&NewJob {
                 id,
+                user_id: "u",
                 kind: "interactive",
                 source: "test",
                 role: "assistant",
@@ -1017,25 +1507,41 @@ mod tests {
     #[test]
     fn api_tokens_can_be_used_and_revoked() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.create_api_token("iPhone Shortcut", "hash1").unwrap();
-        assert_eq!(
-            store.use_api_token("hash1").unwrap().as_deref(),
-            Some(id.as_str())
-        );
-        assert_eq!(store.use_api_token("nope").unwrap(), None);
-        let listed = store.api_tokens().unwrap();
+        let ann = user(&store, "ann");
+        let bob = user(&store, "bob");
+        let id = store
+            .create_api_token(&ann, "iPhone Shortcut", "hash1")
+            .unwrap();
+        let (tid, u) = store.use_api_token("hash1").unwrap().unwrap();
+        assert_eq!((tid.as_str(), u.username.as_str()), (id.as_str(), "ann"));
+        assert!(store.use_api_token("nope").unwrap().is_none());
+        let listed = store.api_tokens(&ann).unwrap();
         assert_eq!(listed[0].name, "iPhone Shortcut");
         assert!(listed[0].last_used_at.is_some());
-        assert!(store.revoke_api_token(&id).unwrap());
-        assert!(!store.revoke_api_token(&id).unwrap(), "already revoked");
-        assert_eq!(store.use_api_token("hash1").unwrap(), None);
+        assert!(store.api_tokens(&bob).unwrap().is_empty());
+        assert!(!store.revoke_api_token(&bob, &id).unwrap(), "not bob's");
+        assert!(store.revoke_api_token(&ann, &id).unwrap());
+        assert!(
+            !store.revoke_api_token(&ann, &id).unwrap(),
+            "already revoked"
+        );
+        assert!(store.use_api_token("hash1").unwrap().is_none());
+
+        // A disabled account's tokens stop working.
+        store.create_api_token(&bob, "x", "hash2").unwrap();
+        assert!(store.use_api_token("hash2").unwrap().is_some());
+        store.set_user_status(&bob, "disabled").unwrap();
+        assert!(store.use_api_token("hash2").unwrap().is_none());
     }
 
     #[test]
     fn push_devices_follow_their_token() {
         let store = Store::open_in_memory().unwrap();
-        let phone = store.create_api_token("iPhone", "h1").unwrap();
-        let other = store.create_api_token("iPad", "h2").unwrap();
+        let ann = user(&store, "ann");
+        let bob = user(&store, "bob");
+        let phone = store.create_api_token(&ann, "iPhone", "h1").unwrap();
+        let other = store.create_api_token(&ann, "iPad", "h2").unwrap();
+        let bobs = store.create_api_token(&bob, "iPhone", "h3").unwrap();
         let device = |t: &str, env: &str| PushDevice {
             apns_token: t.into(),
             name: "iPhone".into(),
@@ -1050,31 +1556,44 @@ mod tests {
         store
             .upsert_push_device(&other, &device("bb", "production"))
             .unwrap();
-        let listed = store.push_devices().unwrap();
+        store
+            .upsert_push_device(&bobs, &device("cc", "production"))
+            .unwrap();
+        let listed = store.push_devices(&ann).unwrap();
         assert_eq!(
             listed,
             vec![device("aa", "production"), device("bb", "production")]
+        );
+        assert_eq!(
+            store.push_devices(&bob).unwrap(),
+            vec![device("cc", "production")]
         );
 
         assert!(
             !store.delete_push_device(&other, "aa").unwrap(),
             "not its device"
         );
-        assert!(store.revoke_api_token(&other).unwrap());
+        assert!(store.revoke_api_token(&ann, &other).unwrap());
         assert_eq!(
-            store.push_devices().unwrap(),
+            store.push_devices(&ann).unwrap(),
             vec![device("aa", "production")]
         );
         store.forget_push_device("aa").unwrap();
-        assert!(store.push_devices().unwrap().is_empty());
+        assert!(store.push_devices(&ann).unwrap().is_empty());
     }
 
     #[test]
     fn conversation_jobs_are_filtered() {
         let s = Store::open_in_memory().unwrap();
-        for (id, conv) in [("a", "api:ios"), ("b", "api"), ("c", "api:ios")] {
+        for (id, conv, user) in [
+            ("a", "api:ios", "ann"),
+            ("b", "api", "ann"),
+            ("c", "api:ios", "ann"),
+            ("d", "api:ios", "bob"),
+        ] {
             s.create_job(&NewJob {
                 id,
+                user_id: user,
                 kind: "interactive",
                 source: "api",
                 role: "assistant",
@@ -1085,25 +1604,34 @@ mod tests {
             .unwrap();
         }
         let ids: Vec<_> = s
-            .recent_conversation_jobs("api:ios", 10)
+            .recent_conversation_jobs("ann", "api:ios", 10)
             .unwrap()
             .into_iter()
             .map(|j| j.id)
             .collect();
         assert_eq!(ids, ["c", "a"]);
+        let all: Vec<_> = s
+            .recent_jobs("bob", 10)
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
+        assert_eq!(all, ["d"]);
     }
 
     #[test]
     fn created_items_are_remembered() {
         let s = Store::open_in_memory().unwrap();
-        assert!(!s.is_created("neutrino", "event", "e1").unwrap());
-        s.record_created("neutrino", "event", "e1", Some("job"))
+        assert!(!s.is_created("u", "neutrino", "event", "e1").unwrap());
+        s.record_created("u", "neutrino", "event", "e1", Some("job"))
             .unwrap();
-        s.record_created("neutrino", "event", "e1", None).unwrap();
-        assert!(s.is_created("neutrino", "event", "e1").unwrap());
-        assert!(!s.is_created("neutrino", "task", "e1").unwrap());
+        s.record_created("u", "neutrino", "event", "e1", None)
+            .unwrap();
+        assert!(s.is_created("u", "neutrino", "event", "e1").unwrap());
+        assert!(!s.is_created("other", "neutrino", "event", "e1").unwrap());
+        assert!(!s.is_created("u", "neutrino", "task", "e1").unwrap());
         s.forget_created("neutrino", "event", "e1").unwrap();
-        assert!(!s.is_created("neutrino", "event", "e1").unwrap());
+        assert!(!s.is_created("u", "neutrino", "event", "e1").unwrap());
     }
 
     #[test]
@@ -1145,7 +1673,7 @@ mod tests {
             ("completed", Some("done"))
         );
         assert!(row.finished_at.is_some());
-        assert_eq!(s.recent_jobs(5).unwrap().len(), 1);
+        assert_eq!(s.recent_jobs("u", 5).unwrap().len(), 1);
     }
 
     #[test]
@@ -1163,6 +1691,7 @@ mod tests {
         let mk = |id: &str, conv: &str| {
             s.create_job(&NewJob {
                 id,
+                user_id: "u",
                 kind: "interactive",
                 source: "matrix",
                 role: "assistant",
@@ -1186,15 +1715,20 @@ mod tests {
         let since = "1970-01-01T00:00:00Z";
         let ids = |jobs: Vec<JobRow>| jobs.into_iter().map(|j| j.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(s.conversation_jobs("room-a", since, 10).unwrap()),
+            ids(s.conversation_jobs("u", "room-a", since, 10).unwrap()),
             ["a1", "a3"]
         );
         assert_eq!(
-            ids(s.conversation_jobs("room-a", since, 1).unwrap()),
+            ids(s.conversation_jobs("u", "room-a", since, 1).unwrap()),
             ["a3"]
         );
         assert!(
-            s.conversation_jobs("room-a", "2999-01-01T00:00:00Z", 10)
+            s.conversation_jobs("u", "room-a", "2999-01-01T00:00:00Z", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            s.conversation_jobs("other", "room-a", since, 10)
                 .unwrap()
                 .is_empty()
         );
@@ -1209,14 +1743,26 @@ mod tests {
     #[test]
     fn web_sessions_expire_and_log_out() {
         let s = Store::open_in_memory().unwrap();
-        s.create_web_session("live", "2999-01-01T00:00:00Z")
+        let ann = user(&s, "ann");
+        s.create_web_session(&ann, "live", "2999-01-01T00:00:00Z")
             .unwrap();
-        s.create_web_session("old", "2000-01-01T00:00:00Z").unwrap();
-        assert!(s.web_session_valid("live").unwrap());
-        assert!(!s.web_session_valid("old").unwrap());
-        assert!(!s.web_session_valid("unknown").unwrap());
+        s.create_web_session(&ann, "old", "2000-01-01T00:00:00Z")
+            .unwrap();
+        assert_eq!(s.web_session_user("live").unwrap().unwrap().id, ann);
+        assert!(s.web_session_user("old").unwrap().is_none());
+        assert!(s.web_session_user("unknown").unwrap().is_none());
         s.delete_web_session("live").unwrap();
-        assert!(!s.web_session_valid("live").unwrap());
+        assert!(s.web_session_user("live").unwrap().is_none());
+
+        s.create_web_session(&ann, "again", "2999-01-01T00:00:00Z")
+            .unwrap();
+        s.set_user_status(&ann, "disabled").unwrap();
+        assert!(s.web_session_user("again").unwrap().is_none());
+        s.set_user_status(&ann, "active").unwrap();
+        assert!(
+            s.web_session_user("again").unwrap().is_none(),
+            "disabling ended the session"
+        );
     }
 
     #[test]
@@ -1228,9 +1774,12 @@ mod tests {
                       "server_tool_use": {"web_search_requests": 2}}
         }))
         .unwrap();
-        s.record_llm_call(Some("j1"), &resp, Some(0.25)).unwrap();
-        s.record_llm_call(Some("j2"), &resp, Some(0.5)).unwrap();
-        s.record_llm_call(Some("j2"), &resp, None).unwrap();
+        s.record_llm_call(Some("j1"), Some("ann"), &resp, Some(0.25))
+            .unwrap();
+        s.record_llm_call(Some("j2"), Some("bob"), &resp, Some(0.5))
+            .unwrap();
+        s.record_llm_call(Some("j2"), Some("bob"), &resp, None)
+            .unwrap();
         let t = s.usage_totals(Some("j1"), None).unwrap();
         assert_eq!(
             (
@@ -1248,6 +1797,8 @@ mod tests {
         let all = s.usage_totals(None, None).unwrap();
         assert_eq!(all.output_tokens, 60);
         assert_eq!((all.cost_usd, all.unpriced_calls), (0.75, 1));
+        let bob = s.user_usage_totals("bob", None).unwrap();
+        assert_eq!((bob.calls, bob.cost_usd), (2, 0.5));
 
         let long = "é".repeat(AUDIT_OUTPUT_LIMIT);
         s.audit(&AuditEntry {
@@ -1259,7 +1810,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let rows = s.audit_entries(Some("j1"), 10).unwrap();
+        let rows = s.audit_entries(None, Some("j1"), 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].entry.is_error);
         assert!(
@@ -1270,6 +1821,146 @@ mod tests {
                 .unwrap()
                 .contains("bytes truncated")
         );
-        assert!(s.audit_entries(Some("other"), 10).unwrap().is_empty());
+        assert!(s.audit_entries(None, Some("other"), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn audit_is_listed_per_user() {
+        let s = Store::open_in_memory().unwrap();
+        for (id, u) in [("ja", "ann"), ("jb", "bob")] {
+            s.create_job(&NewJob {
+                id,
+                user_id: u,
+                kind: "interactive",
+                source: "web",
+                role: "assistant",
+                prompt: "x",
+                ..Default::default()
+            })
+            .unwrap();
+            s.audit(&AuditEntry {
+                job_id: Some(id.into()),
+                event: "tool_call".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let rows = s.audit_entries(Some("ann"), None, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].entry.job_id.as_deref(), Some("ja"));
+    }
+
+    #[test]
+    fn users_invites_and_resets() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s
+            .create_user(&NewUser {
+                username: "carol",
+                display_name: "Carol",
+                role: ROLE_USER,
+                status: "invited",
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            s.create_user(&NewUser {
+                username: "CAROL",
+                display_name: "x",
+                role: ROLE_USER,
+                status: "pending",
+                ..Default::default()
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("taken"),
+            "usernames ignore case"
+        );
+        assert_eq!(s.user_by_name("Carol").unwrap().unwrap().id, id);
+
+        s.create_invite(&id, "invite", "old", "2999-01-01T00:00:00Z")
+            .unwrap();
+        s.create_invite(&id, "invite", "inv", "2999-01-01T00:00:00Z")
+            .unwrap();
+        assert!(s.invite("old").unwrap().is_none(), "replaced");
+        let inv = s.invite("inv").unwrap().unwrap();
+        assert_eq!(
+            (inv.kind.as_str(), inv.user.status.as_str()),
+            ("invite", "invited")
+        );
+
+        assert!(s.redeem_invite("inv", "phc").unwrap());
+        assert!(!s.redeem_invite("inv", "phc2").unwrap(), "one use");
+        let carol = s.user(&id).unwrap().unwrap();
+        assert!(carol.is_active());
+        assert!(carol.approved_at.is_some());
+        assert_eq!(carol.password_hash.as_deref(), Some("phc"));
+
+        // A reset keeps the account active and ends its sessions.
+        s.create_web_session(&id, "sess", "2999-01-01T00:00:00Z")
+            .unwrap();
+        s.create_invite(&id, "reset", "rst", "2999-01-01T00:00:00Z")
+            .unwrap();
+        assert!(s.redeem_invite("rst", "phc3").unwrap());
+        assert!(s.web_session_user("sess").unwrap().is_none());
+        assert_eq!(
+            s.user(&id).unwrap().unwrap().password_hash.as_deref(),
+            Some("phc3")
+        );
+
+        // Expired and disabled links don't work.
+        s.create_invite(&id, "reset", "exp", "2000-01-01T00:00:00Z")
+            .unwrap();
+        assert!(s.invite("exp").unwrap().is_none());
+        s.create_invite(&id, "reset", "dis", "2999-01-01T00:00:00Z")
+            .unwrap();
+        s.set_user_status(&id, "disabled").unwrap();
+        assert!(!s.redeem_invite("dis", "x").unwrap());
+
+        // Only accounts that never got going can be deleted.
+        assert!(!s.delete_unused_user(&id).unwrap());
+        let pending = s
+            .create_user(&NewUser {
+                username: "dave",
+                display_name: "Dave",
+                password_hash: Some("phc"),
+                role: ROLE_USER,
+                status: "pending",
+                note: Some("hi, it's Dave"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(s.delete_unused_user(&pending).unwrap());
+        assert!(s.user(&pending).unwrap().is_none());
+    }
+
+    #[test]
+    fn existing_data_moves_to_the_owner_account() {
+        let s = Store {
+            conn: Mutex::new(Connection::open_in_memory().unwrap()),
+        };
+        s.migrate_until(Some("0008_push_devices")).unwrap();
+        {
+            let c = s.conn();
+            c.execute_batch(
+                "INSERT INTO jobs (id, kind, source, role, prompt, status, created_at)
+                 VALUES ('j1', 'interactive', 'web', 'assistant', 'hi', 'completed', '2026-01-01T00:00:00Z');
+                 INSERT INTO api_tokens (id, name, token_hash, created_at)
+                 VALUES ('t1', 'iPhone', 'th', '2026-01-01T00:00:00Z');
+                 INSERT INTO web_sessions (token_hash, created_at, expires_at)
+                 VALUES ('old', '2026-01-01T00:00:00Z', '2999-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        s.migrate().unwrap();
+        let owner = s.user_by_name("owner").unwrap().unwrap();
+        assert!(owner.is_active() && owner.ha_allowed && owner.password_hash.is_none());
+        assert_eq!(s.job("j1").unwrap().unwrap().user_id, "owner");
+        let (_, u) = s.use_api_token("th").unwrap().unwrap();
+        assert_eq!(u.id, "owner", "the phone keeps working");
+        assert!(s.web_session_user("old").unwrap().is_none());
+
+        // A fresh database has no owner account.
+        let fresh = Store::open_in_memory().unwrap();
+        assert!(fresh.users().unwrap().is_empty());
     }
 }

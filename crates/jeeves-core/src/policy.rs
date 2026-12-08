@@ -90,6 +90,8 @@ impl PolicyConfig {
 #[derive(Debug, Clone)]
 pub struct ConfirmRequest {
     pub job_id: String,
+    /// Whose job it is: only they may answer.
+    pub user_id: String,
     pub tool: String,
     pub class: ToolClass,
     pub input: Value,
