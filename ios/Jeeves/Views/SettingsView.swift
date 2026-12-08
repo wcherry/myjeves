@@ -10,6 +10,10 @@ struct SettingsView: View {
             Form {
                 if let c = model.connection {
                     Section("Server") {
+                        if let me = model.me {
+                            LabeledContent("Signed in as", value: me.displayName == me.username
+                                ? me.username : "\(me.displayName) (\(me.username))")
+                        }
                         LabeledContent("Address", value: c.baseURL.absoluteString)
                         LabeledContent("API token", value: "\(c.token.prefix(8))…")
                         Button("Open the dashboard") { openURL(c.baseURL) }
@@ -40,6 +44,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task { await model.loadMe() }
             .confirmationDialog("Disconnect from Jeeves?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive) { Task { await model.disconnect() } }
             }

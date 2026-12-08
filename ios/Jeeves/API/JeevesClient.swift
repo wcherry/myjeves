@@ -42,6 +42,10 @@ struct JeevesClient {
         return list.jobs
     }
 
+    func me() async throws -> Me {
+        try await send("GET", "/api/me")
+    }
+
     func job(_ id: String) async throws -> Job {
         try await send("GET", "/api/jobs/\(id)")
     }

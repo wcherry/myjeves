@@ -35,6 +35,17 @@ struct Job: Decodable, Identifiable, Equatable {
     }
 }
 
+/// The account an API token acts for.
+struct Me: Decodable, Equatable {
+    let username: String
+    let displayName: String
+
+    enum CodingKeys: String, CodingKey {
+        case username
+        case displayName = "display_name"
+    }
+}
+
 struct JobList: Decodable {
     let jobs: [Job]
 }

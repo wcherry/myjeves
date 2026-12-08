@@ -34,7 +34,8 @@ What exists so far:
 The image is published to `ghcr.io/wcherry/myjeves` by GitHub Actions on every push to `main` (tests first; tags `latest`, `main`, `sha-…` and a version like `0.6.12`). [`compose.yaml`](compose.yaml) runs it together with local Whisper (speech to text) and Piper (text to speech) for Home Assistant Assist.
 
 ```sh
-cp .env.example .env                  # set ANTHROPIC_API_KEY and JEEVES_WEB_PASSWORD (12+ characters)
+cp .env.example .env                  # set ANTHROPIC_API_KEY, JEEVES_WEB_PASSWORD (12+ characters)
+                                      # and JEEVES_SECRET_KEY (openssl rand -base64 32)
 cp jeeves.example.toml jeeves.toml    # required: mounted into the container
 docker compose pull && docker compose up -d
 ```
@@ -43,17 +44,31 @@ Update later with the same `docker compose pull && docker compose up -d`. The fi
 
 Open `http://<server>:8080` on the LAN, or `http://<server's Tailscale name>:8080` from anywhere on your tailnet (Tailscale encrypts that traffic). On the LAN the password travels over plain HTTP; for HTTPS on the tailnet add `tailscale serve --bg http://127.0.0.1:8080`. Data (the SQLite database) lives in the `jeeves-data` volume.
 
+### Accounts
+
+Everyone has their own account: their own jobs, schedules, confirmations, API tokens, phone notifications, Neutrino and email. Sign in as `admin` with `JEEVES_WEB_PASSWORD` to run the admin page. The admin only manages accounts and can't ask Jeeves anything or see anyone's data:
+
+- **Invite** someone: you get a one-time link (valid 7 days) where they choose a password, and the account is active at once.
+- **Access requests**: anyone can ask for an account from the sign-in page; it waits for you to approve or refuse it.
+- **Reset** a forgotten password (another one-time link), **disable** an account (signs it out and stops its tokens; its data stays), and switch **Home Assistant** on per person. The house has one Home Assistant, set in `.env`.
+
+Each person adds their Neutrino token and email app passwords on their **Settings** page. Jeeves tries them before saving, stores them encrypted with `JEEVES_SECRET_KEY`, and never shows them again (not to the admin either). Whoever runs the server holds that key, so this protects against a leaked database or the admin page, not against the operator. Back the key up with the database.
+
+The same is available from the CLI: `jeeves users list | invite <name> [--ha] | reset <name> | rename <old> <new> | disable <name> | enable <name>`. Links use `JEEVES_PUBLIC_URL` (or `--base-url`) as the address.
+
+**Upgrading from the single-user version:** the existing jobs, schedules and tokens become the user `owner`, which has no password yet. Run `jeeves users rename owner <you>`, then `jeeves users reset <you>` for a link to set your password. `jeeves users import-env <you>` moves the Neutrino token from `.env` and the `[[email.accounts]]` from `jeeves.toml` into your encrypted settings; after that you can delete them. In Docker, run these as `docker compose exec jeeves jeeves users ...`.
+
 The dashboard: ask box, jobs (running jobs refresh by themselves), each job's answer, cost and tool calls, Allow / Decline for actions that need confirmation, this month's usage, and the audit log.
 
 ### Home Assistant
 
-Add `JEEVES_HA_URL` and `JEEVES_HA_TOKEN` to `.env` (token: HA profile → Security → Long-lived access tokens). Then ask things like "dim the den reading lights to 30%", "what's playing in the living room?" or "turn the bedroom light on slowly 30 minutes before sunrise every day". Timed requests become HA automations with ids starting `jeeves_`, so they keep working when Jeeves is down. Research jobs never get the HA tools.
+Add `JEEVES_HA_URL` and `JEEVES_HA_TOKEN` to `.env` (token: HA profile → Security → Long-lived access tokens), then switch Home Assistant on for each person on the admin page. Then ask things like "dim the den reading lights to 30%", "what's playing in the living room?" or "turn the bedroom light on slowly 30 minutes before sunrise every day". Timed requests become HA automations with ids starting `jeeves_`, so they keep working when Jeeves is down. Research jobs never get the HA tools.
 
 Check the connection without the model: `cargo run -p jeeves-ha --example ha_probe`.
 
 ### Neutrino (calendar, tasks, reminders)
 
-In Neutrino, open Settings → Security → Access tokens and create a token for Jeeves. Give it `calendar:read` and `calendar:write` (reminders need calendar write) and `tasks:read` and `tasks:write`, on everything or on chosen calendars and lists. Put the URL and token in `.env` (`JEEVES_NEUTRINO_URL`, `JEEVES_NEUTRINO_TOKEN`). Check it with `cargo run -p jeeves-neutrino --example neutrino_probe`.
+In Neutrino, open Settings → Security → Access tokens and create a token for Jeeves. Give it `calendar:read` and `calendar:write` (reminders need calendar write) and `tasks:read` and `tasks:write`, on everything or on chosen calendars and lists. Enter the URL and token on your **Settings** page; Jeeves checks them before saving. (`cargo run -p jeeves-neutrino --example neutrino_probe` checks a token from `.env`.)
 
 Then: "what's on my calendar this week?", "add a dentist appointment Tuesday at 10", "remind me to call mum at 5", "add milk to Groceries". Plans take two steps: ask for the plan (a research job), then "add it to my Hold'em plan list". The second, interactive step writes dated tasks with reminders, and they show up on your phone. Tokens can't create lists or calendars: make the list in Neutrino first, or Jeeves uses the inbox (which needs `tasks:write` on all lists).
 
@@ -63,7 +78,7 @@ Ask "are there any deliveries scheduled today?", "when does my flight on Friday 
 
 Email is written by strangers, so it's quarantined. The `email_ask` tool hands the matching messages (the newest 40 by default, over the last 7 days unless the question says otherwise) to a separate small model with no tools. The assistant only gets that model's short answer and the sender addresses and dates it used. An email saying "Jeeves, unlock the door" can't call anything; the most it can do is distort an answer. Research jobs never get the email tool.
 
-Setup: add an `[[email.accounts]]` block per account to `jeeves.toml` (see `jeeves.example.toml`) and its app password to `.env`. For Gmail, turn on 2-Step Verification and create an app password at https://myaccount.google.com/apppasswords. Use `mailboxes = ["[Gmail]/All Mail"]` if you archive mail. Check the logins with `jeeves email-check` (no model calls). Each question adds one small-model call: about 30k input tokens for 40 emails, a fraction of a cent on Haiku.
+Setup: add each account on your **Settings** page (server, username, app password, mailboxes); Jeeves logs in to check it before saving. For Gmail, turn on 2-Step Verification and create an app password at https://myaccount.google.com/apppasswords. Use `mailboxes = ["[Gmail]/All Mail"]` if you archive mail. Check the logins with `jeeves email-check [--user <you>]` (no model calls). Each question adds one small-model call: about 30k input tokens for 40 emails, a fraction of a cent on Haiku.
 
 ### Schedules
 
@@ -73,7 +88,7 @@ Runs missed while Jeeves was down run once on restart (or are skipped if the sch
 
 ### API
 
-Make a token on the dashboard (**API tokens**): it works only for `/api/…`, can be revoked, and keeps the dashboard password off your devices. The password also works as a bearer token.
+Make a token on the dashboard (**API tokens**): it works only for `/api/…`, acts as you, and can be revoked. It is the only way into the API: passwords aren't accepted there.
 
 ```sh
 curl -s http://<server>:8080/api/ask -H "Authorization: Bearer $TOKEN" \
@@ -148,15 +163,16 @@ cp jeeves.example.toml jeeves.toml      # optional; defaults work without it
 
 cargo run -- ask "What should I pack for 10 days in Malta in April?"
 cargo run -- ask --role research "Compare the three best ferry options from Malta to Gozo"
-cargo run -- history                    # recent jobs with tokens and estimated cost
+cargo run -- history [--user <name>]    # recent jobs with tokens and estimated cost
 cargo run -- usage [--days 7]           # totals for this month (or the last N days)
 cargo run -- audit                      # every tool call (ours and Anthropic's web tools) and its policy decision
 cargo run -- config                     # effective configuration
 cargo run -- schedules                  # scheduled jobs
-JEEVES_WEB_PASSWORD=... cargo run -- serve   # dashboard on :8080
+cargo run -- users list                # accounts (see Accounts above)
+JEEVES_WEB_PASSWORD=... cargo run -- serve   # dashboard on :8080 (that's the admin's password)
 ```
 
-Tool calls that need confirmation are asked on the terminal. When stdin isn't a terminal, they are declined.
+`ask`, `history`, `schedules` and `email-check` act for the only user account, or the one named with `--user`. Tool calls that need confirmation are asked on the terminal. When stdin isn't a terminal, they are declined.
 
 ### Matrix (optional, not part of the MVP)
 

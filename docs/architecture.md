@@ -178,7 +178,7 @@ One chat or voice request goes through the router and then the agent loop with t
 
 - `jeeves-web`: Axum 0.8 + maud, server-rendered, no JavaScript. Running jobs refresh with `<meta http-equiv="refresh">`. CSP `default-src 'none'`.
 - Every ask is a job. The router picks interactive or research, the job id is recorded before any model call, and the page follows the job. Confirmations wait in memory and show on the job page and home page; unanswered ones are declined after `chat.confirm_timeout_secs`.
-- Auth: one password from the environment (at least 12 characters). Browsers get a random session cookie (`HttpOnly`, `SameSite=Strict`; only its SHA-256 is stored, in `web_sessions`), POSTs with a foreign `Origin` are refused, and failed logins wait 1 s. The API takes the password as a bearer token.
+- Auth (single-user, replaced by accounts below): one password from the environment (at least 12 characters). Browsers get a random session cookie (`HttpOnly`, `SameSite=Strict`; only its SHA-256 is stored, in `web_sessions`), POSTs with a foreign `Origin` are refused, and failed logins wait 1 s. The API takes the password as a bearer token.
 - Model output is untrusted. Markdown is rendered with raw HTML escaped, only `http`, `https` and `mailto` links allowed, and images turned into links.
 - Conversations: `web` (dashboard), `api` or `api:<name>` (API callers), each with its own history.
 - Docker: `rust:1.95-slim-bookworm` build stage, `debian:bookworm-slim` runtime, non-root user, SQLite in a volume. Matrix is a cargo feature (`--features matrix`) and is off in the image.
@@ -245,6 +245,16 @@ One chat or voice request goes through the router and then the agent loop with t
 - `jeeves email-check` logs in and counts messages without model calls.
 - `mail-parser` is pinned to 0.11: 1.x needs Rust 1.98 and the image builds with 1.95.
 
+### Accounts (as built, after email)
+
+- **Users** (migration 0009): `users` (username unique case-insensitively, Argon2id password hash, role `admin`|`user`, status `pending`|`invited`|`active`|`disabled`, `ha_allowed`). `user_id` on jobs, schedules, API tokens, created items, LLM calls and web sessions; everything else hangs off a job or a token. Existing rows moved to a user `owner` without a password.
+- **Admin** (user decision): one account, `admin`, whose password is `JEEVES_WEB_PASSWORD` (created or re-hashed at start). It may use only `/admin…` and `/logout`; its GETs elsewhere redirect to `/admin`, other requests get 403. Users get 404 on `/admin`. It manages accounts and never sees credentials, jobs or prompts, only usage cost per user.
+- **Sign-up** (user decision): access requests (`pending`, the requester's password hashed up front, at most 20 waiting) need the admin's approval; invites create an `invited` account and a one-time link that makes it active when used. Reset links are the same mechanism (`invites`, kind `reset`, SHA-256 of the token stored, 7 days, one live link per user, redeeming ends the user's sessions). Login, access requests and link posts are limited to 20 POSTs per IP per 10 minutes; unknown usernames still verify against a dummy hash.
+- **Scoping:** every store query a page or API handler uses takes the user id; another user's job, schedule, confirmation or token is a 404 (or "already answered"). `RunRequest`, `ToolContext`, `ConfirmRequest`, `Notice`, `Ask`/`Start` and the router carry the user id. API tokens act as their user (active `user` accounts only); the password is no longer a bearer token. Push goes only to the job's user's devices. Schedules of disabled users don't fire.
+- **Credentials** (user decision: server key, hidden in the UI): `user_secrets` holds one AES-256-GCM blob per user (`ring`), key from `JEEVES_SECRET_KEY` (32 bytes, base64), the user id as associated data so blobs can't be swapped between users. Settings forms never render tokens or passwords; saving checks them first (Neutrino: list calendars and task lists; IMAP: log in and count). The operator can still decrypt them: the key is on the server.
+- **Per-user tools:** `ToolSource::tools_for(user_id)` replaces the single registry. `UserTools` (binary) builds built-ins + schedules, Home Assistant if `ha_allowed` (one shared HA, user decision), Neutrino and email from the user's decrypted credentials, cached per user until `ha_allowed` or the credentials' version changes. Admin, pending and disabled accounts get no tools (jobs fail).
+- **Migration path:** `jeeves users rename owner <name>`, `jeeves users reset <name>` (link), `jeeves users import-env <name>` (old `.env` Neutrino and `[[email.accounts]]` into the encrypted settings).
+
 ## 10. Open questions
 
 1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.
@@ -252,4 +262,4 @@ One chat or voice request goes through the router and then the agent loop with t
 3. **Home location** for "near me": city/radius to put in config.
 4. **Quiet hours.** When may it notify you? (Mobile-app phase.)
 5. **Monthly API budget** cap. Jobs pause and ask when it's reached.
-6. ~~**Dashboard access.**~~ Decided: LAN + Tailscale, one password.
+6. ~~**Dashboard access.**~~ Decided: LAN + Tailscale; per-user accounts and one admin (see Accounts).

@@ -80,7 +80,7 @@ confirm_timeout_secs = 600     # unanswered confirmations are declined
 # environment (.env); the API takes it as a bearer token.
 [web]
 listen = "0.0.0.0:8080"          # LAN + Tailscale; "127.0.0.1:8080" for this machine only
-password_env = "JEEVES_WEB_PASSWORD"
+password_env = "JEEVES_WEB_PASSWORD"   # the admin account's password
 session_days = 30
 api_wait_secs = 60               # POST /api/ask waits this long for an answer
 
@@ -104,9 +104,9 @@ token_env = "JEEVES_HA_TOKEN"
 confirm_entities = []            # e.g. ["button.*dishwasher*", "switch.space_heater"]
 index_refresh_secs = 300
 
-# Neutrino calendar, tasks and reminders. Enabled when both environment
-# variables are set (.env). The token's scopes decide which calendars and
-# task lists Jeeves sees.
+# Neutrino calendar, tasks and reminders. Each user enters their URL and token
+# on the Settings page; the token's scopes decide what Jeeves sees. The two
+# variables below are only read by `jeeves users import-env` (older setups).
 [neutrino]
 url_env = "JEEVES_NEUTRINO_URL"
 token_env = "JEEVES_NEUTRINO_TOKEN"
@@ -122,11 +122,12 @@ team_id_env = "JEEVES_APNS_TEAM_ID"
 include_text = true              # false: no answer text in notifications (they pass through Apple)
 interactive_after_secs = 30      # notify quick questions only if they took longer than this
 
-# Email questions ("any deliveries today?") over read-only IMAP. Each
-# account's app password goes in .env under its password_env. Mail is read
+# Email questions ("any deliveries today?") over read-only IMAP. Each user
+# adds their accounts on the Settings page. Mail is read
 # by a separate model with no tools (reader_role); the assistant only sees
 # its short answer, so instructions hidden in an email can't act.
 # Check the logins without any model calls: `jeeves email-check`.
+# [[email.accounts]] below are only read by `jeeves users import-env`.
 [email]
 reader_role = "triage"           # a small model: it reads a lot of text
 max_messages = 40                # newest messages read per question, all accounts
@@ -160,3 +161,4 @@ body_chars = 3000                # characters of each body given to the reader
 # store_passphrase_env = "JEEVES_MATRIX_STORE_PASSPHRASE"
 # state_dir = "data/matrix"                # session + encryption keys: back this up
 # device_name = "Jeeves"
+# account = "you"                          # the Jeeves user the room acts for (default: the only user)

@@ -23,6 +23,8 @@ final class AppModel {
     var linkError: String?
 
     private(set) var confirmations: [Confirmation] = []
+    /// Who the token acts for (servers before accounts don't say).
+    private(set) var me: Me?
     private(set) var notificationsAllowed: Bool?
     private(set) var pushRegistered = false
     private(set) var pushError: String?
@@ -38,6 +40,7 @@ final class AppModel {
         if let old = self.connection, old != connection { await forgetDevice() }
         ConnectionStore.save(connection)
         self.connection = connection
+        me = nil
         pendingLink = nil
         tab = .chat
         await setUpPush()
@@ -47,9 +50,15 @@ final class AppModel {
         await forgetDevice()
         ConnectionStore.clear()
         connection = nil
+        me = nil
         confirmations = []
         pushRegistered = false
         try? await UNUserNotificationCenter.current().setBadgeCount(0)
+    }
+
+    func loadMe() async {
+        guard let client else { return }
+        me = try? await client.me()
     }
 
     func handle(link url: URL) {
