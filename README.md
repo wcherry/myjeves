@@ -20,6 +20,7 @@ What exists so far:
   - Chat service for chat channels (confirmations by reaction or yes/no reply)
 - **`jeeves-ha`**: Home Assistant tools: find entities, read state, call services, and create `jeeves_` automations. Every call is classified (lights and scenes run; locks, alarms, garage doors and your `confirm_entities` ask first).
 - **`jeeves-neutrino`**: Neutrino calendar, tasks and reminders over its REST API with a scoped personal access token. Creating things and changing Jeeves's own items just happens; changing or deleting your own items asks first (ticking things done doesn't), and so do events with attendees.
+- **`jeeves-email`**: questions about your email over read-only IMAP (several accounts). A tool-less reader model answers from the mail, so the assistant never sees message text.
 - **`jeeves-web`**: the dashboard and HTTP API. Server-rendered pages with no JavaScript and a strict Content-Security-Policy; model output is rendered as sanitised Markdown.
 - **`jeeves-matrix`**: an optional Matrix channel (`matrix-sdk`, end-to-end encryption supported). Not part of the MVP.
 - **`jeeves-tools`**: built-in tools (`current_time` for now). Anthropic's web search and fetch run server-side.
@@ -55,6 +56,14 @@ Check the connection without the model: `cargo run -p jeeves-ha --example ha_pro
 In Neutrino, open Settings → Security → Access tokens and create a token for Jeeves. Give it `calendar:read` and `calendar:write` (reminders need calendar write) and `tasks:read` and `tasks:write`, on everything or on chosen calendars and lists. Put the URL and token in `.env` (`JEEVES_NEUTRINO_URL`, `JEEVES_NEUTRINO_TOKEN`). Check it with `cargo run -p jeeves-neutrino --example neutrino_probe`.
 
 Then: "what's on my calendar this week?", "add a dentist appointment Tuesday at 10", "remind me to call mum at 5", "add milk to Groceries". Plans take two steps: ask for the plan (a research job), then "add it to my Hold'em plan list". The second, interactive step writes dated tasks with reminders, and they show up on your phone. Tokens can't create lists or calendars: make the list in Neutrino first, or Jeeves uses the inbox (which needs `tasks:write` on all lists).
+
+### Email
+
+Ask "are there any deliveries scheduled today?", "when does my flight on Friday leave?" or "did the plumber reply?". Jeeves reads your mail over IMAP, read-only: mailboxes are opened with `EXAMINE` and messages fetched with `BODY.PEEK`, so nothing gets marked read, moved or sent.
+
+Email is written by strangers, so it's quarantined. The `email_ask` tool hands the matching messages (the newest 40 by default, over the last 7 days unless the question says otherwise) to a separate small model with no tools. The assistant only gets that model's short answer and the sender addresses and dates it used. An email saying "Jeeves, unlock the door" can't call anything; the most it can do is distort an answer. Research jobs never get the email tool.
+
+Setup: add an `[[email.accounts]]` block per account to `jeeves.toml` (see `jeeves.example.toml`) and its app password to `.env`. For Gmail, turn on 2-Step Verification and create an app password at https://myaccount.google.com/apppasswords. Use `mailboxes = ["[Gmail]/All Mail"]` if you archive mail. Check the logins with `jeeves email-check` (no model calls). Each question adds one small-model call: about 30k input tokens for 40 emails, a fraction of a cent on Haiku.
 
 ### Schedules
 

@@ -26,6 +26,7 @@ pub struct Config {
     pub scheduler: SchedulerConfig,
     pub neutrino: NeutrinoConfig,
     pub push: PushConfig,
+    pub email: EmailConfig,
     /// Matrix channel for `jeeves serve`; absent means no Matrix.
     pub matrix: Option<MatrixConfig>,
 }
@@ -366,6 +367,61 @@ impl Default for PushConfig {
             interactive_after_secs: 30,
         }
     }
+}
+
+/// Mail accounts read over IMAP (read-only: mailboxes are opened with
+/// EXAMINE and bodies fetched with BODY.PEEK, so nothing is marked read).
+/// Mail never reaches the main agent: a tool-less reader model answers the
+/// question from it, so instructions hidden in an email can't call tools.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EmailConfig {
+    /// Model role that reads the mail (a small model: it sees a lot of text).
+    pub reader_role: String,
+    /// Most messages read per question, newest first, over all accounts.
+    pub max_messages: usize,
+    /// Furthest back a question may look.
+    pub max_days: u32,
+    /// Characters of each message body given to the reader.
+    pub body_chars: usize,
+    pub accounts: Vec<EmailAccount>,
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            reader_role: "triage".into(),
+            max_messages: 40,
+            max_days: 31,
+            body_chars: 3000,
+            accounts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailAccount {
+    /// Short name the user and the model use, e.g. "gmail".
+    pub name: String,
+    /// IMAP server, e.g. "imap.gmail.com". Implicit TLS only.
+    pub host: String,
+    #[serde(default = "default_imap_port")]
+    pub port: u16,
+    pub username: String,
+    /// Environment variable with the (app) password.
+    pub password_env: String,
+    /// Mailboxes searched, e.g. ["INBOX"] or ["[Gmail]/All Mail"].
+    #[serde(default = "default_mailboxes")]
+    pub mailboxes: Vec<String>,
+}
+
+fn default_imap_port() -> u16 {
+    993
+}
+
+fn default_mailboxes() -> Vec<String> {
+    vec!["INBOX".into()]
 }
 
 /// The dashboard and HTTP API served by `jeeves serve`.

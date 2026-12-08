@@ -122,6 +122,34 @@ team_id_env = "JEEVES_APNS_TEAM_ID"
 include_text = true              # false: no answer text in notifications (they pass through Apple)
 interactive_after_secs = 30      # notify quick questions only if they took longer than this
 
+# Email questions ("any deliveries today?") over read-only IMAP. Each
+# account's app password goes in .env under its password_env. Mail is read
+# by a separate model with no tools (reader_role); the assistant only sees
+# its short answer, so instructions hidden in an email can't act.
+# Check the logins without any model calls: `jeeves email-check`.
+[email]
+reader_role = "triage"           # a small model: it reads a lot of text
+max_messages = 40                # newest messages read per question, all accounts
+max_days = 31                    # furthest back a question may look
+body_chars = 3000                # characters of each body given to the reader
+
+# Gmail: turn on 2-Step Verification, then create an app password at
+# https://myaccount.google.com/apppasswords. "[Gmail]/All Mail" also finds
+# archived mail (INBOX only sees what's still in the inbox).
+# [[email.accounts]]
+# name = "gmail"
+# host = "imap.gmail.com"
+# username = "you@gmail.com"
+# password_env = "JEEVES_EMAIL_GMAIL_PASSWORD"
+# mailboxes = ["INBOX"]
+
+# Any other IMAP server (port 993, TLS).
+# [[email.accounts]]
+# name = "work"
+# host = "imap.example.com"
+# username = "you@example.com"
+# password_env = "JEEVES_EMAIL_WORK_PASSWORD"
+
 # Optional Matrix channel (needs a build with `--features matrix`). Start a message with "research:" to skip
 # the router and start a background job directly.
 # [matrix]

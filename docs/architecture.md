@@ -163,7 +163,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 6 ✅ | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
 | 7 (app ✅) | Mobile app: push, confirmations on the go ✅; then watchers (Gladwell) and coach check-ins, which depend on push | — |
 | 8 | MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
-| Later | Mac agent (local model, macOS apps), email, event-driven HA rules, Matrix as an optional channel | — |
+| Later | Mac agent (local model, macOS apps), email ✅ (read-only questions), event-driven HA rules, Matrix as an optional channel | — |
 
 ### Phase 1 notes (as built)
 
@@ -236,6 +236,14 @@ One chat or voice request goes through the router and then the agent loop with t
 - **Privacy:** notification text passes through Apple; `push.include_text = false` limits it to the question and the tool name.
 - **Tests:** Rust unit tests (JWT verified against the public key, payload policy, delivery against a fake APNs), Swift unit tests, and an XCUITest that drives connect → ask → approve → background report against a server whose model is a scripted fake (no API spend). Real APNs delivery needs the user's key and a device.
 - Not yet: watchers and coach check-ins (they can now use push), quiet hours (§10.4), a Live Activity for long research.
+
+### Email (as built, after phase 7)
+
+- **`jeeves-email`**: IMAP over implicit TLS (`async-imap`, rustls with webpki roots), one or more accounts with app passwords (Gmail plus any IMAP host). Read-only by construction: `EXAMINE`, `UID SEARCH`, `UID FETCH BODY.PEEK[]<0.200000>` (the first 200 KB holds the text parts). Search terms are quoted ASCII; anything else is refused.
+- **Quarantined reader** (user decision): the single tool, `email_ask`, takes a question plus optional `days`, `account`, `from`, `subject`, `text`. It fetches the newest `email.max_messages` matches over all accounts in parallel, dedupes by Message-ID, cleans the bodies (HTML to text, long links reduced to their host) and sends them to the `email.reader_role` model (Haiku) with **no tools** and a JSON-schema answer. The agent gets the answer (at most 1500 characters), the sender addresses and arrival dates of the emails it cited, and a note that it is third-party information. Display names and subjects stay out because the sender chooses them. The reader's cost is recorded on the job.
+- Policy: `Read` + `reads_private_data`, so research and watcher jobs (web-facing, read-only) don't get it. Residual risk: a crafted email can bias the reader's answer, and that text reaches an agent with tools. The sensitive-device and destructive confirmations still apply.
+- `jeeves email-check` logs in and counts messages without model calls.
+- `mail-parser` is pinned to 0.11: 1.x needs Rust 1.98 and the image builds with 1.95.
 
 ## 10. Open questions
 

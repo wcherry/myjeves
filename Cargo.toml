@@ -40,4 +40,5 @@ jeeves-web = { path = "crates/jeeves-web" }
 jeeves-ha = { path = "crates/jeeves-ha" }
 jeeves-neutrino = { path = "crates/jeeves-neutrino" }
 jeeves-push = { path = "crates/jeeves-push" }
+jeeves-email = { path = "crates/jeeves-email" }
 uuid = { version = "1", features = ["v7"] }

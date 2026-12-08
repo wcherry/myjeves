@@ -19,8 +19,8 @@ pub use agent::{
 };
 pub use chat::{ChatService, ChatSink, IncomingMessage};
 pub use config::{
-    ChatConfig, Config, HomeAssistantConfig, MatrixConfig, NeutrinoConfig, PushConfig,
-    SchedulerConfig, WebConfig,
+    ChatConfig, Config, EmailAccount, EmailConfig, HomeAssistantConfig, MatrixConfig,
+    NeutrinoConfig, PushConfig, SchedulerConfig, WebConfig,
 };
 pub use dispatch::{Ask, Dispatched, Dispatcher, Start};
 pub use notify::{Notice, Notifier};

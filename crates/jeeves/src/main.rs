@@ -59,6 +59,8 @@ enum Command {
     Schedules,
     /// Run the service: dashboard and HTTP API, scheduler (plus Matrix if built with it)
     Serve,
+    /// Log in to each configured email account and count its messages (no model calls)
+    EmailCheck,
     /// Print the effective configuration
     Config,
 }
@@ -119,6 +121,7 @@ async fn main() -> Result<()> {
         Command::Schedules => list_schedules(config),
         Command::Usage { days } => usage(&config, days),
         Command::Audit { job, limit } => audit(&config, job.as_deref(), limit),
+        Command::EmailCheck => email_check(&config).await,
         Command::Config => {
             print!("{}", toml::to_string_pretty(&config)?);
             Ok(())
@@ -203,9 +206,49 @@ async fn connect_neutrino(
     Ok(Some(Arc::new(n)))
 }
 
+/// Email questions, if any accounts are configured.
+fn connect_email(
+    config: &Arc<Config>,
+    llm: &Arc<dyn jeeves_llm::LlmBackend>,
+    store: &Arc<Store>,
+) -> Result<Option<Arc<jeeves_email::Email>>> {
+    let email = jeeves_email::Email::from_config(config.clone(), llm.clone(), store.clone())?;
+    match &email {
+        Some(e) => tracing::info!(accounts = ?e.account_names(), "email configured"),
+        None => tracing::info!("email not configured (no [[email.accounts]])"),
+    }
+    Ok(email.map(Arc::new))
+}
+
+async fn email_check(config: &Config) -> Result<()> {
+    let Some(accounts) = jeeves_email::Email::imap_accounts(config)? else {
+        println!("No email accounts configured: add [[email.accounts]] to jeeves.toml.");
+        return Ok(());
+    };
+    let mut failed = false;
+    for (account, cfg) in accounts.iter().zip(&config.email.accounts) {
+        match account.check().await {
+            Ok(boxes) => {
+                for (mailbox, count) in boxes {
+                    println!("{}: {mailbox}: {count} messages", cfg.name);
+                }
+            }
+            Err(e) => {
+                failed = true;
+                println!("{}: FAILED: {e:#}", cfg.name);
+            }
+        }
+    }
+    if failed {
+        anyhow::bail!("some accounts could not be read");
+    }
+    Ok(())
+}
+
 fn tool_registry(
     ha: &Option<Arc<jeeves_ha::Ha>>,
     neutrino: &Option<Arc<jeeves_neutrino::Neutrino>>,
+    email: &Option<Arc<jeeves_email::Email>>,
     schedules: &Arc<Schedules>,
 ) -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::new();
@@ -216,6 +259,9 @@ fn tool_registry(
     }
     if let Some(n) = neutrino {
         jeeves_neutrino::register(&mut tools, n.clone())?;
+    }
+    if let Some(e) = email {
+        jeeves_email::register(&mut tools, e.clone())?;
     }
     Ok(tools)
 }
@@ -260,12 +306,13 @@ async fn serve(config: Config) -> Result<()> {
 
     let ha = connect_ha(&config).await?;
     let neutrino = connect_neutrino(&config, &store).await?;
+    let email = connect_email(&config, &llm, &store)?;
     let schedules = schedules(&config, &store, &ha);
     let push = push_notifier(&config, &store)?;
     // Each interface passes its own confirmer per job; this default is unused.
     let mut agent = Agent::new(
         llm.clone(),
-        Arc::new(tool_registry(&ha, &neutrino, &schedules)?),
+        Arc::new(tool_registry(&ha, &neutrino, &email, &schedules)?),
         store.clone(),
         config.clone(),
         Arc::new(DenyAll),
@@ -385,12 +432,13 @@ async fn shutdown_signal() {
 }
 
 async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
-    let client = claude_client(&config)?;
+    let client: Arc<dyn jeeves_llm::LlmBackend> = Arc::new(claude_client(&config)?);
     let config = Arc::new(config);
     let store = Arc::new(open_store(&config)?);
     let ha = connect_ha(&config).await?;
     let neutrino = connect_neutrino(&config, &store).await?;
-    let tools = tool_registry(&ha, &neutrino, &schedules(&config, &store, &ha))?;
+    let email = connect_email(&config, &client, &store)?;
+    let tools = tool_registry(&ha, &neutrino, &email, &schedules(&config, &store, &ha))?;
 
     let confirmer: Arc<dyn Confirmer> = if std::io::stdin().is_terminal() {
         Arc::new(TerminalConfirmer)
@@ -398,7 +446,7 @@ async fn ask(config: Config, role: String, prompt: String) -> Result<()> {
         Arc::new(DenyAll)
     };
 
-    let agent = Agent::new(Arc::new(client), Arc::new(tools), store, config, confirmer);
+    let agent = Agent::new(client, Arc::new(tools), store, config, confirmer);
 
     let out = agent
         .run(RunRequest {
