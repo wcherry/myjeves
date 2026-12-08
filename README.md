@@ -93,6 +93,8 @@ Create a Shortcut named "Ask Jeeves":
 
 Home Assistant still handles "turn off the den light" itself, instantly. Anything it doesn't understand ("what's on my calendar tomorrow?", "how long until the print is done?") goes to Jeeves, which answers in short spoken sentences. If Jeeves needs your OK, it asks "… Allow it?" and the assistant keeps listening for yes or no. Assist requests share one Jeeves history (`api:assist`), so follow-ups work.
 
+To talk to Assist (not just type), Home Assistant needs speech-to-text and text-to-speech. HA Container has no add-ons, so run local Whisper and Piper with [`ha/voice/compose.yaml`](ha/voice/compose.yaml) on the Home Assistant host (`docker compose up -d`; the first start downloads the models). Then add the **Wyoming Protocol** integration twice (host's IP, ports 10300 and 10200) and pick faster-whisper and piper as the assistant's speech-to-text and text-to-speech. `base-int8` is a good fit for a small CPU; use `tiny-int8` if replies feel slow, or `small-int8` if it mishears you.
+
 Tests (Python 3.14): `pip install pytest-homeassistant-custom-component==0.13.373 hassil home-assistant-intents gazetteer-matcher`, then `cd ha && pytest`.
 
 ## Usage (CLI, development)
