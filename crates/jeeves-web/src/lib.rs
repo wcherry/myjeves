@@ -24,6 +24,7 @@
 pub mod auth;
 pub mod confirm;
 pub mod markdown;
+pub mod mcp;
 pub mod views;
 
 use std::sync::Arc;
@@ -102,6 +103,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/settings/email", post(add_email))
         .route("/settings/email/{name}/remove", post(remove_email))
         .route("/api/me", get(api_me))
+        .route("/mcp", get(mcp::no_stream).post(mcp::handle))
         .route("/", get(home))
         .route("/ask", post(ask_form))
         .route("/jobs/{id}", get(job_page))
@@ -533,7 +535,7 @@ fn month_start() -> chrono::DateTime<chrono::Utc> {
 }
 
 /// One of `user`'s jobs.
-fn own_job(
+pub(crate) fn own_job(
     state: &AppState,
     user: &CurrentUser,
     id: &str,
@@ -774,7 +776,7 @@ async fn api_ask(
 }
 
 /// The stored conversation id for an API caller's conversation name.
-fn api_conversation(name: Option<String>) -> String {
+pub(crate) fn api_conversation(name: Option<String>) -> String {
     name.filter(|c| !c.trim().is_empty())
         .map(|c| format!("{API_CONVERSATION}:{}", c.trim()))
         .unwrap_or_else(|| API_CONVERSATION.into())
@@ -785,7 +787,7 @@ const STEP_POLL: Duration = Duration::from_millis(200);
 
 /// Waits (up to `web.api_wait_secs`) until the job finishes or asks for a
 /// confirmation, and says which, in words a voice assistant can read out.
-async fn next_step(state: &AppState, job_id: &str) -> serde_json::Value {
+pub(crate) async fn next_step(state: &AppState, job_id: &str) -> serde_json::Value {
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(state.config.web.api_wait_secs);
     loop {
@@ -948,7 +950,7 @@ fn confirmation_json(p: &confirm::PendingView) -> serde_json::Value {
 }
 
 /// A job for the API. `full`: the whole answer, else a preview.
-fn job_json(
+pub(crate) fn job_json(
     state: &AppState,
     job: jeeves_core::store::JobRow,
     full: bool,

@@ -162,7 +162,12 @@ pub async fn require_auth(
 ) -> Response {
     let mut request = request;
     let path = request.uri().path().to_string();
-    let is_api = path.starts_with("/api/");
+    // The MCP endpoint is an API too, for API tokens only (no cookies).
+    let is_mcp = path == "/mcp";
+    let is_api = path.starts_with("/api/") || is_mcp;
+    if is_mcp && bearer(request.headers()).is_none() {
+        return unauthorized(true);
+    }
 
     let (user, caller) = match is_api.then(|| bearer(request.headers())).flatten() {
         Some(b) => match api_token_user(&state, b) {

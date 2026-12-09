@@ -1606,3 +1606,217 @@ async fn location_and_quiet_hours_are_saved() {
             .is_none()
     );
 }
+
+// ---- MCP ----
+
+fn mcp(token: Option<&str>, body: Value) -> HttpRequest<Body> {
+    let mut req = api("/mcp", token, body);
+    req.headers_mut().insert(
+        header::ACCEPT,
+        HeaderValue::from_static("application/json, text/event-stream"),
+    );
+    req
+}
+
+async fn rpc(app: &App, method: &str, params: Value) -> Value {
+    let resp = app
+        .send(mcp(
+            Some(TOKEN),
+            json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK, "{method}");
+    let body = json_body(resp).await;
+    assert_eq!(body["id"], 7);
+    body
+}
+
+async fn call_tool(app: &App, name: &str, args: Value) -> (String, bool) {
+    let body = rpc(app, "tools/call", json!({"name": name, "arguments": args})).await;
+    let result = &body["result"];
+    (
+        result["content"][0]["text"].as_str().unwrap().to_string(),
+        result["isError"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn mcp_handshake_and_tools() {
+    let app = app(vec![]);
+    let init = rpc(
+        &app,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "1"}}),
+    )
+    .await;
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["serverInfo"]["name"], "jeeves");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    let newer = rpc(&app, "initialize", json!({"protocolVersion": "2099-01-01"})).await;
+    assert_eq!(
+        newer["result"]["protocolVersion"], "2025-11-25",
+        "our newest"
+    );
+
+    let resp = app
+        .send(mcp(
+            Some(TOKEN),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+
+    let list = rpc(&app, "tools/list", json!({})).await;
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ask", "get_job", "list_jobs", "list_schedules"]);
+    assert!(
+        !names.iter().any(|n| n.contains("confirm")),
+        "no approving from agents"
+    );
+
+    assert_eq!(rpc(&app, "ping", json!({})).await["result"], json!({}));
+    assert_eq!(
+        rpc(&app, "resources/list", json!({})).await["error"]["code"],
+        -32601
+    );
+    assert_eq!(
+        rpc(&app, "tools/call", json!({"name": "unlock_everything"})).await["error"]["code"],
+        -32602
+    );
+    let resp = app.send(bearer_req(get_req("/mcp", None), TOKEN)).await;
+    assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let mut bad = HttpRequest::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .body(Body::from("{not json"))
+        .unwrap();
+    bad.headers_mut().insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {TOKEN}")).unwrap(),
+    );
+    assert_eq!(app.send(bad).await.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn mcp_needs_a_users_api_token() {
+    let app = app(vec![]);
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+    assert_eq!(
+        app.send(mcp(None, init.clone())).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.send(mcp(Some("jvs_nope"), init.clone())).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // A browser session is not enough.
+    let cookie = app.login().await;
+    let mut req = mcp(None, init.clone());
+    req.headers_mut()
+        .insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    assert_eq!(app.send(req).await.status(), StatusCode::UNAUTHORIZED);
+    // Nor are pages from elsewhere, even with a token.
+    let mut req = mcp(Some(TOKEN), init);
+    req.headers_mut()
+        .insert(header::HOST, HeaderValue::from_static("jeeves.lan:8080"));
+    req.headers_mut().insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://evil.example"),
+    );
+    assert_eq!(app.send(req).await.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn mcp_asks_as_the_tokens_user() {
+    let app = app(vec![
+        route("interactive"),
+        answer("Your next event is the dentist at 10."),
+        route("research"),
+        answer("# Malta report"),
+        route("interactive"),
+        unlock_call(),
+        answer("Unlocked."),
+    ]);
+    let (text, err) = call_tool(
+        &app,
+        "ask",
+        json!({"prompt": "What's next on my calendar?"}),
+    )
+    .await;
+    assert_eq!(
+        (text.as_str(), err),
+        ("Your next event is the dentist at 10.", false)
+    );
+    let jobs = app.state.store.recent_jobs(&app.user, 5).unwrap();
+    assert_eq!(jobs[0].source, "mcp");
+    assert_eq!(jobs[0].conversation.as_deref(), Some("api:mcp"));
+
+    let (text, _) = call_tool(&app, "ask", json!({"prompt": "Plan Malta"})).await;
+    assert!(
+        text.starts_with("Started a background job, “Malta trip”"),
+        "{text}"
+    );
+    let id = text
+        .split("job id ")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap()
+        .to_string();
+    app.wait_for_job(&id).await;
+    let (job, err) = call_tool(&app, "get_job", json!({"job_id": id})).await;
+    let job: Value = serde_json::from_str(&job).unwrap();
+    assert!(!err);
+    assert_eq!(
+        (job["status"].as_str(), job["text"].as_str()),
+        (Some("completed"), Some("# Malta report"))
+    );
+
+    let (text, err) = call_tool(&app, "ask", json!({"prompt": "Unlock the front door"})).await;
+    assert!(!err);
+    assert!(
+        text.contains("I need your OK to unlock (door: front)")
+            && text.contains("you can't approve it"),
+        "{text}"
+    );
+    assert_eq!(app.unlock.0.load(Ordering::SeqCst), 0, "waits for a person");
+
+    let (list, _) = call_tool(&app, "list_jobs", json!({"limit": 2})).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&list).unwrap()["jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let (schedules, _) = call_tool(&app, "list_schedules", json!({})).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&schedules).unwrap()["schedules"],
+        json!([])
+    );
+
+    // Another user's job is out of reach.
+    let bob = add_user(&app.state.store, "bob", "bob's long password", "user");
+    app.state
+        .store
+        .create_api_token(&bob, "p", &auth::token_hash("jvs_bob"))
+        .unwrap();
+    let resp = app
+        .send(mcp(
+            Some("jvs_bob"),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "get_job", "arguments": {"job_id": id}}}),
+        ))
+        .await;
+    let body = json_body(resp).await;
+    assert_eq!(body["result"]["isError"], true);
+    assert!(!body.to_string().contains("Malta report"));
+    let (text, err) = call_tool(&app, "ask", json!({"prompt": " "})).await;
+    assert!(err && text.contains("required"));
+}

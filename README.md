@@ -160,6 +160,32 @@ To talk to Assist (not just type), Home Assistant needs speech to text and text 
 
 Tests (Python 3.14): `pip install pytest-homeassistant-custom-component==0.13.373 hassil home-assistant-intents gazetteer-matcher`, then `cd ha && pytest`.
 
+### Claude Code and other MCP clients
+
+Jeeves is an MCP server at `http://<server>:8080/mcp` (Streamable HTTP). Create an API token on the dashboard (**API tokens**, e.g. "Claude Code"); the client acts as you. Its tools:
+
+- `ask`: ask Jeeves anything or have it do something ("what's on my calendar tomorrow?", "watch for new Gladwell books"). Research starts in the background.
+- `get_job`: a job's full answer, e.g. a finished research report.
+- `list_jobs` and `list_schedules`.
+
+Actions that need your OK (unlocking, deleting your own events) still wait for you on the phone or dashboard: MCP clients can't approve them.
+
+Claude Code:
+
+```sh
+claude mcp add --transport http jeeves http://<server>:8080/mcp \
+  --header "Authorization: Bearer jvs_…"
+```
+
+Add `--scope user` to have it in every project. Claude Desktop only starts local (stdio) servers, so bridge it with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) in `claude_desktop_config.json`:
+
+```json
+{"mcpServers": {"jeeves": {"command": "npx", "args": ["mcp-remote", "http://<server>:8080/mcp",
+  "--allow-http", "--header", "Authorization: Bearer jvs_…"]}}}
+```
+
+claude.ai (web and mobile) connectors call servers from Anthropic's cloud, over public HTTPS with OAuth; a LAN or tailnet Jeeves isn't reachable from there.
+
 ## Usage (CLI, development)
 
 ```sh

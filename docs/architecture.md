@@ -162,7 +162,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 5 ✅ | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
 | 6 ✅ | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
 | 7 (app ✅) | Mobile app: push, confirmations on the go ✅; then watchers (Gladwell) and coach check-ins, which depend on push | — |
-| 8 | MCP server, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
+| 8 | MCP server ✅, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
 | Later | Mac agent (local model, macOS apps), email ✅ (read-only questions), event-driven HA rules, Matrix as an optional channel | — |
 
 ### Phase 1 notes (as built)
@@ -261,6 +261,13 @@ One chat or voice request goes through the router and then the agent loop with t
 - **Check-ins / coaching** need no new job type: they're `task` schedules whose prompt reads today's step (e.g. a Neutrino plan list). Replies (`reply_to` on `POST /ask` and `/api/ask`) join the replied-to job's conversation (`schedule:<id>`), which the schedule's next runs replay. Scheduled task runs are pushed with category `JEEVES_REPLY`, whose text-input Reply action posts the reply from the notification; the app shows Jeeves's answer as a local notification. The app's and dashboard's job pages have a reply box for scheduled runs.
 - **Location** (user decision: per user): `user_prefs.location` from Settings, else `[tools.location]`, goes into the web search tool's `user_location`.
 - **Quiet hours** (user decision: deliver silently): `user_prefs.quiet_from/quiet_to` ("22:00"–"07:00", may wrap midnight) in the server's local time. Pushes in that window drop the sound and use `interruption-level: passive`; nothing is held back.
+
+### MCP server (as built, phase 8 part 1)
+
+- `/mcp` on the dashboard server: the Streamable HTTP transport, stateless, each POST one JSON-RPC message answered with `application/json` (no SSE, no `Mcp-Session-Id`); `GET /mcp` is 405. Hand-written (initialize, ping, tools/list, tools/call; notifications get 202) rather than an SDK, to keep dependencies on Rust 1.95. Protocol versions 2024-11-05 to 2025-11-25.
+- Auth: API tokens only (`Authorization: Bearer jvs_…`), never cookies; the token's user owns everything. Requests with a foreign `Origin` are refused (DNS rebinding).
+- Tools: `ask` (dispatched like `/api/ask` with source `mcp`, conversation `api:mcp`, optional `reply_to`; waits `web.api_wait_secs`), `get_job`, `list_jobs`, `list_schedules`. No confirmation tool, by design: another agent must not approve sensitive actions; it's told to wait for the person.
+- Clients: Claude Code (`claude mcp add --transport http`, verified connecting), Claude Desktop through `mcp-remote`. claude.ai remote connectors need public HTTPS + OAuth: not offered.
 
 ## 10. Open questions
 
