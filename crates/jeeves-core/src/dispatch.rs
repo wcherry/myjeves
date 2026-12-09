@@ -123,8 +123,8 @@ impl Dispatcher {
         let chat = &self.config.chat;
         let (role, read_only) = match start.kind {
             JobKind::Interactive => (chat.interactive_role.clone(), false),
-            // Research reads untrusted web pages: no acting on them.
-            JobKind::Research => (chat.research_role.clone(), true),
+            // Research and watchers read untrusted web pages: no acting on them.
+            JobKind::Research | JobKind::Watch => (chat.research_role.clone(), true),
         };
         let job = self.agent.prepare(RunRequest {
             role,

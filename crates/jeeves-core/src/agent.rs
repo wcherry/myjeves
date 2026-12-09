@@ -42,6 +42,10 @@ pub enum JobKind {
     Interactive,
     /// A longer job in the background; the result is delivered when done.
     Research,
+    /// A scheduled check for news (read-only, like research). It reports
+    /// what it finds to `watch_report`, and tells the user only about items
+    /// it hasn't reported before.
+    Watch,
 }
 
 impl JobKind {
@@ -49,6 +53,7 @@ impl JobKind {
         match self {
             Self::Interactive => "interactive",
             Self::Research => "research",
+            Self::Watch => "watch",
         }
     }
 }
@@ -202,6 +207,13 @@ impl Agent {
         text: Option<&str>,
         started: std::time::Instant,
     ) {
+        // A watcher that found nothing new stays quiet.
+        if request.kind == JobKind::Watch
+            && status == JobStatus::Completed.as_str()
+            && self.store.watch_new_count(job_id).unwrap_or(0) == 0
+        {
+            return;
+        }
         if let Some(n) = &self.notifier {
             n.notify(Notice::JobFinished {
                 job_id: job_id.to_string(),
@@ -339,7 +351,7 @@ impl Agent {
     fn base_request(
         &self,
         role: &RoleConfig,
-        read_only: bool,
+        request: &RunRequest,
         tools: &ToolRegistry,
     ) -> MessagesRequest {
         let mut system_text = SYSTEM_PROMPT.to_string();
@@ -348,11 +360,19 @@ impl Agent {
             system_text.push_str(extra);
         }
 
-        let mut tools = tools.definitions_where(|t| !read_only || crate::tool::usable_read_only(t));
+        let mut tools =
+            tools.definitions_where(|t| crate::tool::offered(t, request.kind, request.read_only));
         let tc = &self.config.tools;
         if tc.web_search {
             let mut search = json!({"type": "web_search_20260318", "name": "web_search", "max_uses": tc.web_max_uses});
-            if let Some(location) = &tc.location {
+            // "Near me": the user's own location, else the household's.
+            let location = self
+                .store
+                .user_prefs(&request.user_id)
+                .ok()
+                .and_then(|p| p.location)
+                .or_else(|| tc.location.clone());
+            if let Some(location) = &location {
                 search["user_location"] = location.to_api_json();
             }
             tools.push(search);
@@ -404,7 +424,7 @@ impl Agent {
         ));
         self.push_message(job_id, &mut messages, first)?;
 
-        let mut request = self.base_request(role, run.request.read_only, run.tools);
+        let mut request = self.base_request(role, run.request, run.tools);
         let mut usage = Usage::default();
         let mut cost = Some(0.0);
         let mut container: Option<String> = None;
@@ -562,8 +582,11 @@ impl Agent {
                 let class = tool.classify(&tool_use.input);
                 audit.class = Some(class.as_str().into());
 
-                let decision = if run.request.read_only
-                    && (class != ToolClass::Read || !crate::tool::usable_read_only(tool.as_ref()))
+                let decision = if !crate::tool::offered(
+                    tool.as_ref(),
+                    run.request.kind,
+                    run.request.read_only,
+                ) || (run.request.read_only && class != ToolClass::Read)
                 {
                     Decision::Deny
                 } else {

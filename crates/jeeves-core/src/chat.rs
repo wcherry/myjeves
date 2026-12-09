@@ -253,7 +253,8 @@ impl ChatService {
                 self.sink.typing(&msg.conversation, false).await;
                 self.reply(&msg, &reply_text(result)).await;
             }
-            JobKind::Research => {
+            // The router never picks a watch run; treat one like research.
+            JobKind::Research | JobKind::Watch => {
                 self.reply(
                     &msg,
                     &format!(

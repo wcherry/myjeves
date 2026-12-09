@@ -69,6 +69,7 @@ struct JobRow: View {
     }
 
     private var source: String {
+        if job.isWatcher { return "watcher" }
         if job.scheduled { return "scheduled" }
         if job.isResearch { return "research" }
         switch job.source {
@@ -86,6 +87,9 @@ struct JobDetailView: View {
     let jobID: String
     @State private var job: Job?
     @State private var error: String?
+    @State private var replyText = ""
+    @State private var sending = false
+    @State private var replies: [StepReply] = []
 
     var body: some View {
         ScrollView {
@@ -109,6 +113,9 @@ struct JobDetailView: View {
                     if let answer = job.answer {
                         Divider()
                         MarkdownView(markdown: answer)
+                    }
+                    if job.canReply {
+                        replySection
                     }
                 } else if let error {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -134,6 +141,44 @@ struct JobDetailView: View {
                 try? await Task.sleep(for: .seconds(3))
                 await load()
             }
+        }
+    }
+
+    /// Answers to a check-in ("done", "too easy"); the schedule's next runs
+    /// see them.
+    @ViewBuilder private var replySection: some View {
+        Divider()
+        ForEach(replies, id: \.jobID) { r in
+            MarkdownView(markdown: r.status == "running" ? "Working on it…" : r.text)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        }
+        HStack(alignment: .bottom) {
+            TextField("Reply: done, too easy, skip tomorrow…", text: $replyText, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+                .accessibilityIdentifier("replyField")
+            Button {
+                Task { await sendReply() }
+            } label: {
+                if sending { ProgressView() } else { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+            }
+            .disabled(sending || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("Send reply")
+        }
+    }
+
+    private func sendReply() async {
+        guard let client = model.client else { return }
+        let text = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        sending = true
+        defer { sending = false }
+        do {
+            replies.append(try await client.reply(text, to: jobID))
+            replyText = ""
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 

@@ -13,6 +13,7 @@ base64 = "0.22"
 # APNs only speaks HTTP/2.
 reqwest = { workspace = true, features = ["http2"] }
 ring = "0.17"
+chrono.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

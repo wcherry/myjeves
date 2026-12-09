@@ -44,7 +44,8 @@ web_search = true
 web_fetch = true
 web_max_uses = 5
 
-# Approximate home location for "near me" searches.
+# Approximate home location for "near me" searches: the household default.
+# Each user can set their own on the Settings page.
 # [tools.location]
 # city = "Austin"
 # region = "Texas"
@@ -94,6 +95,7 @@ max_schedules = 20
 late_grace_minutes = 15          # later than this (Jeeves was down) = missed
 max_retries = 3                  # failed runs retry after 2, 10, 30 minutes
 history_runs = 2                 # earlier runs of a schedule given as context
+watch_min_interval_minutes = 1440  # watchers (news checks) run at most daily
 
 # Home Assistant. Enabled when both environment variables are set (.env).
 [home_assistant]

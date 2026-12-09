@@ -101,6 +101,24 @@ final class DecodingTests: XCTestCase {
         let job2 = try JSONDecoder().decode(Job.self, from: Data(failed.utf8))
         XCTAssertEqual(job2.answer, "Failed: boom")
         XCTAssertNotNil(job2.created)
+        XCTAssertFalse(job.canReply, "not scheduled")
+    }
+
+    func testWhichJobsTakeReplies() throws {
+        func job(_ kind: String, _ status: String, scheduled: Bool) throws -> Job {
+            let json = """
+            {"job_id":"j","kind":"\(kind)","status":"\(status)","source":"schedule","prompt":"p","text":"t",
+             "error":null,"created_at":"2026-12-08T10:00:00Z","finished_at":null,
+             "scheduled":\(scheduled),"cost_usd":null,"confirmations":[]}
+            """
+            return try JSONDecoder().decode(Job.self, from: Data(json.utf8))
+        }
+        XCTAssertTrue(try job("interactive", "completed", scheduled: true).canReply, "a check-in")
+        XCTAssertFalse(try job("interactive", "running", scheduled: true).canReply)
+        XCTAssertFalse(try job("interactive", "completed", scheduled: false).canReply)
+        let watcher = try job("watch", "completed", scheduled: true)
+        XCTAssertFalse(watcher.canReply)
+        XCTAssertTrue(watcher.isWatcher && watcher.isResearch)
     }
 
     func testStepReply() throws {

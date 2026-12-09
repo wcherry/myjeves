@@ -1937,6 +1937,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "chrono",
  "jeeves-core",
  "reqwest 0.12.28",
  "ring",
@@ -1953,6 +1954,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "jeeves-core",
+ "serde",
  "serde_json",
  "tokio",
 ]

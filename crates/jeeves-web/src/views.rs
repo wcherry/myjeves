@@ -305,7 +305,7 @@ pub fn home(
                                 td.muted { (local_time(&item.job.created_at)) }
                                 td {
                                     (status_badge(&item.job.status))
-                                    @if item.job.kind == "research" { " " span.badge.muted { "research" } }
+                                    @if item.job.kind == "research" || item.job.kind == "watch" { " " span.badge.muted { (item.job.kind) } }
                                     @if item.job.schedule_id.is_some() { " " span.badge.muted { "scheduled" } }
                                 }
                                 td { a href={ "/jobs/" (item.job.id) } { (one_line(&item.job.prompt, 90)) } }
@@ -340,7 +340,7 @@ fn schedules_section(schedules: &[ScheduleView]) -> Markup {
                         tr {
                             td {
                                 (r.title)
-                                @if s.kind == jeeves_core::JobKind::Research { " " span.badge.muted { "research" } }
+                                @if s.kind != jeeves_core::JobKind::Interactive { " " span.badge.muted { (s.kind.as_str()) } }
                                 br; span.muted { (one_line(&r.prompt, 70)) }
                             }
                             td { (s.describe()) }
@@ -428,8 +428,17 @@ pub fn job(
                 h2 { "Tool calls" }
                 (audit_table(audit, false))
             }
-            h2 { "Follow up" }
-            (ask_form("Ask a follow-up… (recent jobs are context)"))
+            @if job.conversation.as_deref().is_some_and(|c| c.starts_with("schedule:")) {
+                h2 { "Reply" }
+                form method="post" action="/ask" autocomplete="off" {
+                    input type="hidden" name="reply_to" value=(job.id);
+                    textarea name="prompt" placeholder="Reply to this run (\"done\", \"too easy\", \"skip tomorrow\"…). The schedule's next runs see it." autocomplete="off" required {}
+                    div.row { button type="submit" { "Reply" } }
+                }
+            } @else {
+                h2 { "Follow up" }
+                (ask_form("Ask a follow-up… (recent jobs are context)"))
+            }
         },
     )
 }
@@ -562,9 +571,12 @@ pub fn message(nav: Nav<'_>, title: &str, text: &str) -> Markup {
 pub fn settings(
     nav: Nav<'_>,
     secrets: Option<&jeeves_core::UserSecrets>,
+    prefs: &jeeves_core::UserPrefs,
     ha_allowed: bool,
     note: Option<(bool, &str)>,
 ) -> Markup {
+    let loc = prefs.location.clone().unwrap_or_default();
+    let (quiet_from, quiet_to) = prefs.quiet_hours.clone().unwrap_or_default();
     layout(
         "Settings",
         false,
@@ -582,6 +594,30 @@ pub fn settings(
             p {
                 @if ha_allowed { "On: Jeeves can control the house for you." }
                 @else { "Off. The admin decides who can control the house." }
+            }
+            h2 { "Home location" }
+            form.card method="post" action="/settings/location" {
+                p.hint { "Where “near me” is, for watchers and searches (events, talks, shops). Leave it all empty to use the household's." }
+                div.row {
+                    input type="text" name="city" placeholder="city" maxlength="64" value=(loc.city.unwrap_or_default());
+                    input type="text" name="region" placeholder="state / region" maxlength="64" value=(loc.region.unwrap_or_default());
+                    input type="text" name="country" placeholder="country, e.g. US" maxlength="2" style="max-width:8rem" value=(loc.country.unwrap_or_default());
+                }
+                div.row {
+                    input type="text" name="timezone" placeholder="time zone, e.g. America/Los_Angeles" maxlength="64" value=(loc.timezone.unwrap_or_default());
+                    button type="submit" { "Save" }
+                }
+            }
+            h2 { "Quiet hours" }
+            form.card method="post" action="/settings/quiet" {
+                p.hint { "Notifications in these hours arrive silently: no sound, the screen stays dark. They're still there in the morning. Leave empty for none." }
+                div.row {
+                    label for="q_from" { "From" }
+                    input #q_from type="time" name="from" value=(quiet_from);
+                    label for="q_to" { "to" }
+                    input #q_to type="time" name="to" value=(quiet_to);
+                    button type="submit" { "Save" }
+                }
             }
             @match secrets {
                 None => {

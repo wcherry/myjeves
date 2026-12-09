@@ -43,6 +43,7 @@ fn kind_label(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Interactive => "task",
         JobKind::Research => "research",
+        JobKind::Watch => "watch",
     }
 }
 
@@ -51,7 +52,8 @@ fn parse_kind(input: &Value) -> Result<Option<JobKind>> {
         None => Ok(None),
         Some("task") => Ok(Some(JobKind::Interactive)),
         Some("research") => Ok(Some(JobKind::Research)),
-        Some(other) => bail!("kind must be \"task\" or \"research\", not \"{other}\""),
+        Some("watch") => Ok(Some(JobKind::Watch)),
+        Some(other) => bail!("kind must be \"task\", \"research\" or \"watch\", not \"{other}\""),
     }
 }
 
@@ -112,8 +114,20 @@ impl Tool for CreateSchedule {
         "Schedule Jeeves's own work to run later or repeatedly: a morning digest, a weekly check, \
          a report at a set time. Each run is a job whose answer appears on the dashboard and in the \
          Jeeves iPhone app, which gets a notification when it finishes. Not for device timing (lights at sunrise): create a Home \
-         Assistant automation for that. Kind \"research\" can search the web but can't act; \
-         kind \"task\" can use every tool (Home Assistant, ...) but should not read web pages. \
+         Assistant automation for that. Kinds:\n\
+         - \"research\": searches the web, can't act.\n\
+         - \"task\": can use every tool (Home Assistant, calendar, ...) but should not read web pages.\n\
+         - \"watch\": a watcher for news (\"tell me when X has a new book or is speaking near me\"). \
+         Each check searches the web and notifies the user only about items it hasn't reported \
+         before; a check with nothing new stays silent. Check weekly (e.g. cron \"0 9 * * 1\") \
+         unless the user asks for another frequency; daily is the most often allowed. The prompt \
+         says what to look for and where (official site, feeds, event listings); \"near me\" uses \
+         the user's home location.\n\
+         Coaching and check-ins (\"a daily Hold'em exercise and ask how it went\") are \"task\" \
+         schedules: each run reads today's step (e.g. from the Neutrino plan list), sends it, and asks \
+         how the last one went. The user can reply to a run from the notification, the app or the \
+         dashboard; replies join the schedule's conversation, so later runs see them and can adjust \
+         the plan.\n\
          The prompt must stand on its own: it runs without this conversation. Check next_runs in \
          the result and tell the user when it will run."
     }
@@ -124,7 +138,7 @@ impl Tool for CreateSchedule {
             "properties": {
                 "title": {"type": "string", "description": "Short name, e.g. \"Morning digest\"."},
                 "prompt": {"type": "string", "description": "What to do on each run, written as a full request."},
-                "kind": {"type": "string", "enum": ["task", "research"]},
+                "kind": {"type": "string", "enum": ["task", "research", "watch"]},
                 "when": {"type": "object", "description": WHEN_SCHEMA_DESCRIPTION},
                 "catch_up": {"type": "boolean", "description": "Run once when Jeeves comes back after missing a run (default true). False for things that only make sense on time."}
             },
@@ -212,7 +226,7 @@ impl Tool for UpdateSchedule {
                 "enabled": {"type": "boolean"},
                 "title": {"type": "string"},
                 "prompt": {"type": "string"},
-                "kind": {"type": "string", "enum": ["task", "research"]},
+                "kind": {"type": "string", "enum": ["task", "research", "watch"]},
                 "when": {"type": "object", "description": WHEN_SCHEMA_DESCRIPTION},
                 "catch_up": {"type": "boolean"}
             },

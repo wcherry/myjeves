@@ -324,3 +324,101 @@ fn test_user(store: &Store) -> String {
         })
         .unwrap()
 }
+
+#[test]
+fn scheduled_runs_can_be_answered() {
+    let config = PushConfig::default();
+    let category = |kind, status, scheduled| {
+        push_for(&finished(kind, status, scheduled, 1), &config, 60)
+            .unwrap()
+            .payload["aps"]["category"]
+            .clone()
+    };
+    assert_eq!(
+        category(JobKind::Interactive, "completed", true),
+        REPLY_CATEGORY
+    );
+    assert_eq!(category(JobKind::Watch, "completed", true), JOB_CATEGORY);
+    assert_eq!(category(JobKind::Interactive, "failed", true), JOB_CATEGORY);
+    assert_eq!(
+        category(JobKind::Research, "completed", false),
+        JOB_CATEGORY
+    );
+}
+
+#[test]
+fn quiet_hours() {
+    let t = |s: &str| chrono::NaiveTime::parse_from_str(s, "%H:%M").unwrap();
+    let night = ("22:00".to_string(), "07:00".to_string());
+    for (now, quiet) in [
+        ("23:30", true),
+        ("03:00", true),
+        ("07:00", false),
+        ("12:00", false),
+        ("22:00", true),
+    ] {
+        assert_eq!(in_quiet_hours(&night, t(now)), quiet, "{now}");
+    }
+    let afternoon = ("13:00".to_string(), "15:00".to_string());
+    assert!(in_quiet_hours(&afternoon, t("14:00")));
+    assert!(!in_quiet_hours(&afternoon, t("16:00")));
+    assert!(!in_quiet_hours(&("x".into(), "07:00".into()), t("03:00")));
+
+    let push = push_for(
+        &finished(JobKind::Research, "completed", false, 1),
+        &PushConfig::default(),
+        60,
+    )
+    .unwrap();
+    let quiet = quieten(&push);
+    assert_eq!(quiet.payload["aps"]["interruption-level"], "passive");
+    assert!(quiet.payload["aps"].get("sound").is_none());
+    assert_eq!(
+        quiet.payload["aps"]["alert"], push.payload["aps"]["alert"],
+        "same text"
+    );
+}
+
+#[tokio::test]
+async fn quiet_hours_reach_the_device_silently() {
+    let (url, seen) = fake_server().await;
+    let store = Store::open_in_memory().unwrap();
+    let user = test_user(&store);
+    store
+        .upsert_push_device(
+            &store.create_api_token(&user, "p", "h").unwrap(),
+            &PushDevice {
+                apns_token: "aa".into(),
+                name: "phone".into(),
+                environment: "sandbox".into(),
+            },
+        )
+        .unwrap();
+    // Quiet all day except the minute after now, so the test can't straddle.
+    let now = chrono::Local::now().time();
+    let from = (now + chrono::Duration::minutes(2))
+        .format("%H:%M")
+        .to_string();
+    let to = (now + chrono::Duration::minutes(1))
+        .format("%H:%M")
+        .to_string();
+    store.set_quiet_hours(&user, Some((&from, &to))).unwrap();
+    let (pem, _) = test_key();
+    let apns = Apns::with_urls(
+        ApnsAuth::new("T", "K", &pem).unwrap(),
+        "dev.x",
+        "http://127.0.0.1:9",
+        &url,
+    )
+    .unwrap();
+    let push = push_for(
+        &finished(JobKind::Research, "completed", false, 1),
+        &PushConfig::default(),
+        60,
+    )
+    .unwrap();
+    PushNotifier::deliver(&apns, &store, &user, &push).await;
+    let sent = seen.0.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2["aps"]["interruption-level"], "passive");
+}

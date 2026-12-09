@@ -346,3 +346,73 @@ async fn invalid_spec_disables_the_schedule() {
     assert!(!h.store.schedule(&id).unwrap().unwrap().enabled);
     let _ = Value::Null;
 }
+
+#[tokio::test]
+async fn watchers_check_at_most_daily_and_see_what_they_reported() {
+    let h = harness(vec![Some("Nothing new.")]);
+    let watch = |spec: Spec| NewSchedule {
+        title: "Gladwell".into(),
+        prompt: "New books or talks near me by Malcolm Gladwell".into(),
+        kind: JobKind::Watch,
+        spec,
+        catch_up: true,
+        created_by_job: None,
+    };
+    for spec in [
+        Spec::Every { minutes: 120 },
+        Spec::Cron {
+            cron: "0 */6 * * *".into(),
+        },
+        Spec::Once {
+            at: (Utc::now() + Duration::hours(3)).fixed_offset(),
+        },
+    ] {
+        assert!(h.schedules.create("", watch(spec)).await.is_err());
+    }
+    let id = h
+        .schedules
+        .create(
+            "",
+            watch(Spec::Cron {
+                cron: "0 9 * * 1".into(),
+            }),
+        )
+        .await
+        .unwrap()
+        .row
+        .id;
+    // Turning an hourly task into a watcher is refused too.
+    let hourly = create(&h, Spec::Every { minutes: 60 }, true).await;
+    let patch = SchedulePatch {
+        kind: Some(JobKind::Watch),
+        ..Default::default()
+    };
+    assert!(h.schedules.update("", &hourly, patch).await.is_err());
+
+    h.store
+        .record_watch_items(
+            &id,
+            "earlier",
+            &[(
+                "k".into(),
+                "Revenge of the Tipping Point".into(),
+                Some("https://x/b".into()),
+            )],
+        )
+        .unwrap();
+    let job_id = h.scheduler.run_now("", &id).unwrap();
+    settled(&h, &id).await;
+    let job = h.store.job(&job_id).unwrap().unwrap();
+    assert_eq!(
+        (job.kind.as_str(), job.role.as_str()),
+        ("watch", "research")
+    );
+    let request = h.llm.requests.lock().unwrap().last().unwrap().clone();
+    let first = request.messages[0].content[0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(first.contains("Watcher \"Gladwell\""), "{first}");
+    assert!(first.contains("- Revenge of the Tipping Point (https://x/b)"));
+    assert_eq!(request.messages.len(), 1, "no earlier runs replayed");
+}

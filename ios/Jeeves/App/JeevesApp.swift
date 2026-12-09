@@ -54,9 +54,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         case PushCategory.allow, PushCategory.decline:
             guard let id = target.confirmationID, let connection = ConnectionStore.load() else { return }
             await Self.answer(id, allow: response.actionIdentifier == PushCategory.allow, connection: connection)
+        case PushCategory.replyAction:
+            guard let jobID = target.jobID, let connection = ConnectionStore.load(),
+                  let text = (response as? UNTextInputNotificationResponse)?.userText,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return }
+            await Self.reply(text, to: jobID, connection: connection)
         default:
             await MainActor.run { AppModel.shared.open(target) }
         }
+    }
+
+    /// Sends a reply typed on the notification, then shows Jeeves's answer
+    /// in a new notification.
+    private static func reply(_ text: String, to jobID: String, connection: Connection) async {
+        let content = UNMutableNotificationContent()
+        content.sound = nil
+        do {
+            let reply = try await JeevesClient(connection: connection).reply(text, to: jobID, timeout: 25)
+            content.title = "Jeeves"
+            content.body = reply.status == "running" ? "Got it. Jeeves is still working on it." : reply.text
+            content.userInfo = ["job_id": reply.jobID]
+        } catch {
+            content.title = "Couldn't send your reply"
+            content.body = error.localizedDescription
+            content.userInfo = ["job_id": jobID]
+        }
+        let request = UNNotificationRequest(identifier: "reply-\(jobID)", content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
     }
 
     /// Answers from the notification, then reports the outcome in a new

@@ -772,3 +772,170 @@ async fn finished_jobs_are_announced() {
         other => panic!("unexpected notice {other:?}"),
     }
 }
+
+/// A watcher's memory, like `watch_report`: records one fixed item.
+struct WatchTool(Arc<Store>);
+
+#[async_trait]
+impl Tool for WatchTool {
+    fn name(&self) -> &str {
+        "watch_report"
+    }
+    fn description(&self) -> &str {
+        "test"
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn class(&self) -> ToolClass {
+        ToolClass::Read
+    }
+    fn only_for(&self) -> Option<JobKind> {
+        Some(JobKind::Watch)
+    }
+    async fn call(&self, _input: Value, ctx: &ToolContext) -> Result<String> {
+        let new = self.0.record_watch_items(
+            "s1",
+            &ctx.job_id,
+            &[("https://x/book".into(), "New book".into(), None)],
+        )?;
+        Ok(json!({"new": new}).to_string())
+    }
+}
+
+fn watch_script() -> Vec<Value> {
+    vec![
+        response(
+            "tool_use",
+            json!([{"type": "tool_use", "id": "w", "name": "watch_report", "input": {}}]),
+        ),
+        response(
+            "end_turn",
+            json!([{"type": "text", "text": "New book out."}]),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn watchers_only_announce_new_items() {
+    let llm = ScriptedLlm::new([watch_script(), watch_script()].concat());
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Arc::new(WatchTool(store.clone())))
+        .unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let agent = Agent::new(
+        llm.clone(),
+        Arc::new(registry),
+        store.clone(),
+        Arc::new(Config::default()),
+        Arc::new(DenyAll),
+    )
+    .with_notifier(recorder.clone());
+    let watch = || RunRequest {
+        kind: JobKind::Watch,
+        read_only: true,
+        schedule_id: Some("s1".into()),
+        ..ask("watch Gladwell")
+    };
+
+    agent.run(watch()).await.unwrap();
+    assert_eq!(
+        recorder.0.lock().unwrap().len(),
+        1,
+        "first sighting is news"
+    );
+    agent.run(watch()).await.unwrap();
+    assert_eq!(recorder.0.lock().unwrap().len(), 1, "seen before: quiet");
+    assert!(
+        llm.requests()[0]
+            .tools
+            .iter()
+            .any(|t| t["name"] == "watch_report"),
+        "offered to watchers"
+    );
+}
+
+#[tokio::test]
+async fn watcher_tools_stay_with_watchers() {
+    let h = harness(
+        vec![
+            response(
+                "tool_use",
+                json!([{"type": "tool_use", "id": "w", "name": "watch_report", "input": {}}]),
+            ),
+            response("end_turn", json!([{"type": "text", "text": "ok"}])),
+        ],
+        vec![],
+        Arc::new(AllowAll),
+    );
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Arc::new(WatchTool(h.store.clone())))
+        .unwrap();
+    let agent = Agent::new(
+        h.llm.clone(),
+        Arc::new(registry),
+        h.store.clone(),
+        Arc::new(Config::default()),
+        Arc::new(AllowAll),
+    );
+    agent.run(ask("hello")).await.unwrap();
+    let reqs = h.llm.requests();
+    assert!(!reqs[0].tools.iter().any(|t| t["name"] == "watch_report"));
+    assert_eq!(
+        reqs[1].messages.last().unwrap().content[0]["is_error"],
+        true
+    );
+    assert!(h.store.watch_items("s1", 5).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn web_search_uses_the_users_location() {
+    let mut config = Config::default();
+    config.tools.location = Some(crate::config::UserLocation {
+        city: Some("Household".into()),
+        ..Default::default()
+    });
+    let answer = || response("end_turn", json!([{"type": "text", "text": "ok"}]));
+    let h = harness_with(config, vec![answer(), answer()], vec![], Arc::new(DenyAll));
+    let ann = h
+        .store
+        .create_user(&crate::store::NewUser {
+            username: "ann",
+            display_name: "Ann",
+            role: "user",
+            status: "active",
+            ..Default::default()
+        })
+        .unwrap();
+    h.agent.run(ask("events near me")).await.unwrap();
+    h.store
+        .set_user_location(
+            &ann,
+            Some(&crate::config::UserLocation {
+                city: Some("Austin".into()),
+                country: Some("US".into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    h.agent
+        .run(RunRequest {
+            user_id: ann.clone(),
+            ..ask("events near me")
+        })
+        .await
+        .unwrap();
+    let city = |i: usize| {
+        h.llm.requests()[i]
+            .tools
+            .iter()
+            .find(|t| t["name"] == "web_search")
+            .unwrap()["user_location"]["city"]
+            .clone()
+    };
+    assert_eq!(city(0), "Household", "no user location: the household's");
+    assert_eq!(city(1), "Austin");
+}

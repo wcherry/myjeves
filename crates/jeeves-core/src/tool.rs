@@ -52,7 +52,16 @@ pub trait Tool: Send + Sync {
     fn reads_private_data(&self) -> bool {
         false
     }
+    /// A tool for one kind of job only (`watch_report` for watchers).
+    fn only_for(&self) -> Option<crate::agent::JobKind> {
+        None
+    }
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<String>;
+}
+
+/// Whether a job of `kind` is offered (and may call) `tool`.
+pub fn offered(tool: &dyn Tool, kind: crate::agent::JobKind, read_only: bool) -> bool {
+    tool.only_for().is_none_or(|k| k == kind) && (!read_only || usable_read_only(tool))
 }
 
 /// Whether a read-only job (research, watchers) may use `tool`.

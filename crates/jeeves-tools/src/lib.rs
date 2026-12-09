@@ -2,6 +2,7 @@
 //! arrive in later phases as their own modules or crates.
 
 pub mod schedule;
+pub mod watch;
 
 use std::sync::Arc;
 

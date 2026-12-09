@@ -173,7 +173,7 @@ impl Default for ToolsConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UserLocation {
     pub city: Option<String>,
@@ -290,6 +290,9 @@ pub struct SchedulerConfig {
     pub max_retries: u32,
     /// Earlier runs of the same schedule replayed as context.
     pub history_runs: usize,
+    /// Shortest gap between a watcher's checks (each is a web search on the
+    /// research model).
+    pub watch_min_interval_minutes: u32,
 }
 
 impl Default for SchedulerConfig {
@@ -301,6 +304,7 @@ impl Default for SchedulerConfig {
             late_grace_minutes: 15,
             max_retries: 3,
             history_runs: 2,
+            watch_min_interval_minutes: 24 * 60,
         }
     }
 }

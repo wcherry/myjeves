@@ -84,6 +84,12 @@ Setup: add each account on your **Settings** page (server, username, app passwor
 
 Ask for recurring or one-off work: "every weekday at 7, summarise the printer and the weather", "every Sunday evening, research new 3D printing filament releases", "tomorrow at 9, check whether the print finished". Each run is a job on the dashboard, where the **Schedules** section shows the next run and the last result and has Pause, Resume, Run now and Delete. Timing: cron, every N minutes, once, or daily at sunrise/sunset plus an offset (needs Home Assistant). Research schedules can search the web but can't act; task schedules can use Home Assistant but shouldn't read web pages. Light timing ("lights on 30 minutes before sunrise") still goes to Home Assistant automations.
 
+**Watchers:** "tell me when Malcolm Gladwell has a new book or is speaking near me". A watcher checks the web on a schedule: weekly unless you ask for another frequency, and at most daily, because each check is a web search on the research model (roughly 5–20¢). Jeeves remembers what it has already told you, so you get a notification only about new items; a check that finds nothing new is silent. "Near me" is the home location on your **Settings** page (or `[tools.location]` for the household). Ask "what are you watching for me?" to list watchers, or manage them under Schedules.
+
+**Check-ins and coaching:** "teach me Texas Hold'em: make a plan, put it in my Hold'em list, and every morning at 8 send today's exercise and ask how yesterday's went". Each morning's notification has a **Reply** button; "done", "too easy" or "skip tomorrow" goes back to Jeeves, which can adjust the rest of the plan. You can also reply on the job's page in the app or on the dashboard. Replies join the schedule's conversation, so the next check-in sees them.
+
+**Quiet hours** (Settings): notifications in those hours arrive silently, with no sound and the screen staying dark, and are waiting in Notification Center in the morning. Times are the server's local time (`TZ`).
+
 Runs missed while Jeeves was down run once on restart (or are skipped if the schedule says so); failed runs retry after 2, 10 and 30 minutes; research jobs a restart interrupted run again. In Docker set `TZ` in `.env`, or times are UTC. `jeeves schedules` lists them from the command line.
 
 ### API

@@ -1446,3 +1446,163 @@ async fn settings_store_credentials_without_showing_them() {
         jeeves_core::UserSecrets::default()
     );
 }
+
+// ---- check-ins, location, quiet hours ----
+
+#[tokio::test]
+async fn scheduled_runs_can_be_replied_to() {
+    let app = app(vec![
+        answer("Today: fold every hand except pocket pairs. How did yesterday go?"),
+        route("interactive"),
+        answer("Nice. Tomorrow gets harder."),
+        route("interactive"),
+        answer("Later."),
+    ]);
+    let ann = app.login().await;
+    let schedules = app.state.scheduler.as_ref().unwrap().schedules().clone();
+    let id = schedules
+        .create(
+            &app.user,
+            NewSchedule {
+                title: "Hold'em coach".into(),
+                prompt: "Today's exercise from the Hold'em plan list".into(),
+                kind: JobKind::Interactive,
+                spec: Spec::Cron {
+                    cron: "0 8 * * *".into(),
+                },
+                catch_up: true,
+                created_by_job: None,
+            },
+        )
+        .await
+        .unwrap()
+        .row
+        .id;
+    let run = app
+        .state
+        .scheduler
+        .as_ref()
+        .unwrap()
+        .run_now(&app.user, &id)
+        .unwrap();
+    app.wait_for_job(&run).await;
+    let page = text(app.send(get_req(&format!("/jobs/{run}"), Some(&ann))).await).await;
+    assert!(
+        page.contains(&format!(r#"name="reply_to" value="{run}""#)),
+        "reply box"
+    );
+
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/ask",
+            Some(&ann),
+            &format!("prompt=done%2C+too+easy&reply_to={run}"),
+        ))
+        .await;
+    let reply = location(&resp).trim_start_matches("/jobs/").to_string();
+    let job = app.wait_for_job(&reply).await;
+    assert_eq!(job.conversation, Some(format!("schedule:{id}")));
+    assert_eq!(job.result.as_deref(), Some("Nice. Tomorrow gets harder."));
+
+    // The API too; another user's job can't be replied to.
+    let body = json_body(
+        app.send(api(
+            "/api/ask",
+            Some(TOKEN),
+            json!({"prompt": "skip tomorrow", "reply_to": run}),
+        ))
+        .await,
+    )
+    .await;
+    let job = app.wait_for_job(body["job_id"].as_str().unwrap()).await;
+    assert_eq!(job.conversation, Some(format!("schedule:{id}")));
+    let bob = add_user(&app.state.store, "bob", "bob's long password", "user");
+    app.state
+        .store
+        .create_api_token(&bob, "p", &auth::token_hash("jvs_bob"))
+        .unwrap();
+    let resp = app
+        .send(api(
+            "/api/ask",
+            Some("jvs_bob"),
+            json!({"prompt": "hi", "reply_to": run}),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn location_and_quiet_hours_are_saved() {
+    let app = app(vec![]);
+    let ann = app.login().await;
+    let post = |path: &'static str, body: &'static str| {
+        let ann = ann.clone();
+        let app = &app;
+        async move { text(app.send(form(Method::POST, path, Some(&ann), body)).await).await }
+    };
+    let page = post(
+        "/settings/location",
+        "city=Austin&region=Texas&country=us&timezone=America%2FChicago",
+    )
+    .await;
+    assert!(page.contains("Home location saved") && page.contains(r#"value="Austin""#));
+    let prefs = app.state.store.user_prefs(&app.user).unwrap();
+    let loc = prefs.location.unwrap();
+    assert_eq!(
+        (loc.city.as_deref(), loc.country.as_deref()),
+        (Some("Austin"), Some("US"))
+    );
+
+    assert!(
+        post("/settings/location", "country=USA")
+            .await
+            .contains("two-letter")
+    );
+    assert!(
+        post("/settings/location", "timezone=%3Cscript%3E")
+            .await
+            .contains("Time zone")
+    );
+    assert!(
+        post("/settings/location", "city=&region=&country=&timezone=")
+            .await
+            .contains("cleared")
+    );
+    assert!(
+        app.state
+            .store
+            .user_prefs(&app.user)
+            .unwrap()
+            .location
+            .is_none()
+    );
+
+    assert!(
+        post("/settings/quiet", "from=22%3A00&to=07%3A00")
+            .await
+            .contains("Quiet from 22:00 to 07:00")
+    );
+    assert_eq!(
+        app.state.store.user_prefs(&app.user).unwrap().quiet_hours,
+        Some(("22:00".into(), "07:00".into()))
+    );
+    assert!(
+        post("/settings/quiet", "from=22%3A00&to=")
+            .await
+            .contains("two different times")
+    );
+    assert!(
+        post("/settings/quiet", "from=&to=")
+            .await
+            .contains("No quiet hours")
+    );
+    assert!(
+        app.state
+            .store
+            .user_prefs(&app.user)
+            .unwrap()
+            .quiet_hours
+            .is_none()
+    );
+}

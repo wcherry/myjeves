@@ -235,7 +235,7 @@ One chat or voice request goes through the router and then the agent loop with t
 - **Devices** (`push_devices`, migration 0008) belong to the API token that registered them (`POST /api/devices`, API tokens only, not the password); revoking the token stops its pushes, and APNs 410/BadDeviceToken forgets the device. The app reports `sandbox` or `production` from its provisioning profile.
 - **Privacy:** notification text passes through Apple; `push.include_text = false` limits it to the question and the tool name.
 - **Tests:** Rust unit tests (JWT verified against the public key, payload policy, delivery against a fake APNs), Swift unit tests, and an XCUITest that drives connect → ask → approve → background report against a server whose model is a scripted fake (no API spend). Real APNs delivery needs the user's key and a device.
-- Not yet: watchers and coach check-ins (they can now use push), quiet hours (§10.4), a Live Activity for long research.
+- Not yet: a Live Activity for long research. (Watchers, check-ins and quiet hours: see below.)
 
 ### Email (as built, after phase 7)
 
@@ -255,11 +255,18 @@ One chat or voice request goes through the router and then the agent loop with t
 - **Per-user tools:** `ToolSource::tools_for(user_id)` replaces the single registry. `UserTools` (binary) builds built-ins + schedules, Home Assistant if `ha_allowed` (one shared HA, user decision), Neutrino and email from the user's decrypted credentials, cached per user until `ha_allowed` or the credentials' version changes. Admin, pending and disabled accounts get no tools (jobs fail).
 - **Migration path:** `jeeves users rename owner <name>`, `jeeves users reset <name>` (link), `jeeves users import-env <name>` (old `.env` Neutrino and `[[email.accounts]]` into the encrypted settings).
 
+### Watchers, check-ins, quiet hours (as built, after accounts)
+
+- **Watchers** are schedules of kind `watch` (`JobKind::Watch`): read-only like research, on the research role, with no replayed history. Their prompt lists the last 30 items already reported. They get one extra tool, `watch_report` (`Tool::only_for(Watch)`: not offered to, and refused for, other jobs). The model reports everything relevant it found; the tool stores items in `watch_items` (migration 0010) keyed by normalised URL (lower-case host, no `www.`, fragment, tracking parameters or trailing slash) or title, and answers with the new ones. A completed watch run that stored nothing new sends no notification. Timing (user decision): weekly by default (tool guidance), at most daily (`scheduler.watch_min_interval_minutes`, checked on create and update), never one-shot.
+- **Check-ins / coaching** need no new job type: they're `task` schedules whose prompt reads today's step (e.g. a Neutrino plan list). Replies (`reply_to` on `POST /ask` and `/api/ask`) join the replied-to job's conversation (`schedule:<id>`), which the schedule's next runs replay. Scheduled task runs are pushed with category `JEEVES_REPLY`, whose text-input Reply action posts the reply from the notification; the app shows Jeeves's answer as a local notification. The app's and dashboard's job pages have a reply box for scheduled runs.
+- **Location** (user decision: per user): `user_prefs.location` from Settings, else `[tools.location]`, goes into the web search tool's `user_location`.
+- **Quiet hours** (user decision: deliver silently): `user_prefs.quiet_from/quiet_to` ("22:00"–"07:00", may wrap midnight) in the server's local time. Pushes in that window drop the sound and use `interruption-level: passive`; nothing is held back.
+
 ## 10. Open questions
 
 1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.
 2. ~~**Phase-4 interim.**~~ Moot: #361 landed (PR #362), and Jeeves uses its personal access tokens over REST.
-3. **Home location** for "near me": city/radius to put in config.
-4. **Quiet hours.** When may it notify you? (Mobile-app phase.)
+3. ~~**Home location**~~ Decided: per user on Settings, `[tools.location]` as the household default.
+4. ~~**Quiet hours.**~~ Decided: per user on Settings; notifications then arrive silently.
 5. **Monthly API budget** cap. Jobs pause and ask when it's reached.
 6. ~~**Dashboard access.**~~ Decided: LAN + Tailscale; per-user accounts and one admin (see Accounts).

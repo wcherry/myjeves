@@ -232,7 +232,50 @@ const MIGRATIONS: &[(&str, &str)] = &[
     );
     "#,
     ),
+    (
+        "0010_watchers",
+        r#"
+    -- Each user's own preferences (not secret): where "near me" is, and when
+    -- notifications arrive silently.
+    CREATE TABLE user_prefs (
+        user_id     TEXT PRIMARY KEY NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        location    TEXT,          -- JSON: city, region, country, timezone
+        quiet_from  TEXT,          -- "22:00", local time
+        quiet_to    TEXT,          -- "07:00"
+        updated_at  TEXT NOT NULL
+    );
+
+    -- What each watcher has already reported, so only new items reach the user.
+    CREATE TABLE watch_items (
+        schedule_id TEXT NOT NULL,
+        item_key    TEXT NOT NULL,  -- normalised URL, or the title
+        title       TEXT NOT NULL,
+        url         TEXT,
+        job_id      TEXT NOT NULL,  -- the run that first saw it
+        first_seen  TEXT NOT NULL,
+        PRIMARY KEY (schedule_id, item_key)
+    );
+    CREATE INDEX idx_watch_items_job ON watch_items (job_id);
+    "#,
+    ),
 ];
+
+/// A user's preferences (see `user_prefs`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UserPrefs {
+    pub location: Option<crate::config::UserLocation>,
+    /// Quiet hours as ("22:00", "07:00"), local time.
+    pub quiet_hours: Option<(String, String)>,
+}
+
+/// One item a watcher reported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WatchItem {
+    pub key: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub first_seen: String,
+}
 
 /// Account roles.
 pub const ROLE_ADMIN: &str = "admin";
@@ -705,10 +748,9 @@ impl Store {
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<bool> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM schedules WHERE id = ?1", [id])?
-            > 0)
+        let conn = self.conn();
+        conn.execute("DELETE FROM watch_items WHERE schedule_id = ?1", [id])?;
+        Ok(conn.execute("DELETE FROM schedules WHERE id = ?1", [id])? > 0)
     }
 
     pub fn schedule(&self, id: &str) -> Result<Option<ScheduleRow>> {
@@ -1249,6 +1291,103 @@ impl Store {
             params![user_id, blob, at],
         )?;
         Ok(())
+    }
+
+    pub fn user_prefs(&self, user_id: &str) -> Result<UserPrefs> {
+        let row: Option<(Option<String>, Option<String>, Option<String>)> = self
+            .conn()
+            .query_row(
+                "SELECT location, quiet_from, quiet_to FROM user_prefs WHERE user_id = ?1",
+                [user_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((location, from, to)) = row else {
+            return Ok(UserPrefs::default());
+        };
+        Ok(UserPrefs {
+            location: location.and_then(|l| serde_json::from_str(&l).ok()),
+            quiet_hours: from.zip(to),
+        })
+    }
+
+    pub fn set_user_location(
+        &self,
+        user_id: &str,
+        location: Option<&crate::config::UserLocation>,
+    ) -> Result<()> {
+        let json = location.map(serde_json::to_string).transpose()?;
+        self.conn().execute(
+            "INSERT INTO user_prefs (user_id, location, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (user_id) DO UPDATE SET location = ?2, updated_at = ?3",
+            params![user_id, json, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_quiet_hours(&self, user_id: &str, hours: Option<(&str, &str)>) -> Result<()> {
+        let (from, to) = hours.unzip();
+        self.conn().execute(
+            "INSERT INTO user_prefs (user_id, quiet_from, quiet_to, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (user_id) DO UPDATE SET quiet_from = ?2, quiet_to = ?3, updated_at = ?4",
+            params![user_id, from, to, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Records a watcher's items; returns the keys that were new.
+    pub fn record_watch_items(
+        &self,
+        schedule_id: &str,
+        job_id: &str,
+        items: &[(String, String, Option<String>)],
+    ) -> Result<Vec<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut new = Vec::new();
+        let at = now();
+        for (key, title, url) in items {
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO watch_items (schedule_id, item_key, title, url, job_id, first_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![schedule_id, key, title, url, job_id, at],
+            )?;
+            if inserted > 0 {
+                new.push(key.clone());
+            }
+        }
+        tx.commit()?;
+        Ok(new)
+    }
+
+    /// Items a watcher reported, newest first.
+    pub fn watch_items(&self, schedule_id: &str, limit: usize) -> Result<Vec<WatchItem>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT item_key, title, url, first_seen FROM watch_items
+             WHERE schedule_id = ?1 ORDER BY first_seen DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![schedule_id, limit as i64], |r| {
+                Ok(WatchItem {
+                    key: r.get(0)?,
+                    title: r.get(1)?,
+                    url: r.get(2)?,
+                    first_seen: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// How many new items a watcher run found.
+    pub fn watch_new_count(&self, job_id: &str) -> Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM watch_items WHERE job_id = ?1",
+            [job_id],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
     }
 
     pub fn append_message(&self, job_id: &str, seq: i64, message: &Message) -> Result<()> {

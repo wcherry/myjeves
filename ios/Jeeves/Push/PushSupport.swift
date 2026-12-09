@@ -5,6 +5,9 @@ import UserNotifications
 enum PushCategory {
     static let confirm = "JEEVES_CONFIRM"
     static let job = "JEEVES_JOB"
+    /// A scheduled check-in: a Reply button with a text field.
+    static let reply = "JEEVES_REPLY"
+    static let replyAction = "REPLY"
     static let allow = "ALLOW"
     static let decline = "DECLINE"
 
@@ -15,7 +18,11 @@ enum PushCategory {
         let decline = UNNotificationAction(identifier: decline, title: "Decline", options: [])
         let confirm = UNNotificationCategory(identifier: confirm, actions: [allow, decline], intentIdentifiers: [])
         let job = UNNotificationCategory(identifier: job, actions: [], intentIdentifiers: [])
-        UNUserNotificationCenter.current().setNotificationCategories([confirm, job])
+        let replyAction = UNTextInputNotificationAction(
+            identifier: replyAction, title: "Reply", options: [],
+            textInputButtonTitle: "Send", textInputPlaceholder: "Done, too easy, skip tomorrow…")
+        let reply = UNNotificationCategory(identifier: reply, actions: [replyAction], intentIdentifiers: [])
+        UNUserNotificationCenter.current().setNotificationCategories([confirm, job, reply])
     }
 }
 

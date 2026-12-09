@@ -22,7 +22,7 @@ pub use agent::{
 pub use chat::{ChatService, ChatSink, IncomingMessage};
 pub use config::{
     ChatConfig, Config, EmailAccount, EmailConfig, HomeAssistantConfig, MatrixConfig,
-    NeutrinoConfig, PushConfig, SchedulerConfig, WebConfig,
+    NeutrinoConfig, PushConfig, SchedulerConfig, UserLocation, WebConfig,
 };
 pub use dispatch::{Ask, Dispatched, Dispatcher, Start};
 pub use notify::{Notice, Notifier};
@@ -32,5 +32,7 @@ pub use router::{Route, Router};
 pub use schedule::{NewSchedule, SchedulePatch, ScheduleView, Schedules, Spec, SunEvent, SunTimes};
 pub use scheduler::Scheduler;
 pub use secrets::{EmailCreds, NeutrinoCreds, SecretBox, Secrets, UserSecrets};
-pub use store::{InviteRow, NewUser, PushDevice, ScheduleRow, Store, UserRow};
+pub use store::{
+    InviteRow, NewUser, PushDevice, ScheduleRow, Store, UserPrefs, UserRow, WatchItem,
+};
 pub use tool::{SharedTools, Tool, ToolContext, ToolRegistry, ToolSource, usable_read_only};

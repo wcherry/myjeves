@@ -55,6 +55,7 @@ impl UserTools {
         let mut tools = ToolRegistry::new();
         jeeves_tools::register_builtin(&mut tools)?;
         jeeves_tools::schedule::register(&mut tools, self.schedules.clone())?;
+        jeeves_tools::watch::register(&mut tools, self.store.clone())?;
         if with_ha && let Some(ha) = &self.ha {
             jeeves_ha::register(&mut tools, ha.clone())?;
         }

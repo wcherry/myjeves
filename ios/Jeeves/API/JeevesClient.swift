@@ -30,6 +30,12 @@ struct JeevesClient {
         try await send("POST", "/api/ask", body: ["prompt": prompt, "conversation": Self.conversation], timeout: 90)
     }
 
+    /// Replies to a job (a coach check-in): the reply joins that job's
+    /// conversation, so the schedule's next runs see it.
+    func reply(_ prompt: String, to jobID: String, timeout: TimeInterval = 90) async throws -> StepReply {
+        try await send("POST", "/api/ask", body: ["prompt": prompt, "reply_to": jobID], timeout: timeout)
+    }
+
     func answer(confirmation id: UInt64, allow: Bool, timeout: TimeInterval = 90) async throws -> StepReply {
         try await send("POST", "/api/confirmations/\(id)", body: ["allow": allow], timeout: timeout)
     }

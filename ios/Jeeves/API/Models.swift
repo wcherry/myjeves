@@ -24,7 +24,11 @@ struct Job: Decodable, Identifiable, Equatable {
     }
 
     var isRunning: Bool { status == "running" }
-    var isResearch: Bool { kind == "research" }
+    /// Runs in the background (research reports and watcher checks).
+    var isResearch: Bool { kind == "research" || kind == "watch" }
+    var isWatcher: Bool { kind == "watch" }
+    /// A scheduled run the user can answer (coach check-ins).
+    var canReply: Bool { scheduled && !isWatcher && !isRunning }
     var created: Date? { JeevesDate.parse(createdAt) }
 
     /// What to show as the answer.

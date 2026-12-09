@@ -21,6 +21,9 @@ pub const SANDBOX_URL: &str = "https://api.sandbox.push.apple.com";
 /// Notification categories the app registers (with their buttons).
 pub const CONFIRM_CATEGORY: &str = "JEEVES_CONFIRM";
 pub const JOB_CATEGORY: &str = "JEEVES_JOB";
+/// A scheduled run the user can answer (coach check-ins): a Reply button
+/// with a text field.
+pub const REPLY_CATEGORY: &str = "JEEVES_REPLY";
 /// Apple accepts a provider token for an hour; renew well before.
 const TOKEN_LIFETIME: Duration = Duration::from_secs(50 * 60);
 const BODY_CHARS: usize = 180;
@@ -247,7 +250,11 @@ pub fn push_for(notice: &Notice, config: &PushConfig, confirm_timeout_secs: u64)
                     "aps": {
                         "alert": {"title": title, "body": body},
                         "sound": "default",
-                        "category": JOB_CATEGORY,
+                        "category": if *scheduled && *kind != JobKind::Watch && !failed {
+                            REPLY_CATEGORY
+                        } else {
+                            JOB_CATEGORY
+                        },
                         "thread-id": "jobs",
                     },
                     "job_id": job_id,
@@ -286,6 +293,31 @@ pub fn push_for(notice: &Notice, config: &PushConfig, confirm_timeout_secs: u64)
             })
         }
     }
+}
+
+/// Whether `now` falls within quiet hours ("22:00", "07:00"), which may
+/// run past midnight.
+pub fn in_quiet_hours(hours: &(String, String), now: chrono::NaiveTime) -> bool {
+    let parse = |t: &str| chrono::NaiveTime::parse_from_str(t, "%H:%M").ok();
+    let (Some(from), Some(to)) = (parse(&hours.0), parse(&hours.1)) else {
+        return false;
+    };
+    if from <= to {
+        from <= now && now < to
+    } else {
+        now >= from || now < to
+    }
+}
+
+/// Delivers silently: to Notification Center, without sound or lighting
+/// the screen.
+pub fn quieten(push: &Push) -> Push {
+    let mut quiet = push.clone();
+    if let Some(aps) = quiet.payload.get_mut("aps").and_then(Value::as_object_mut) {
+        aps.remove("sound");
+        aps.insert("interruption-level".into(), json!("passive"));
+    }
+    quiet
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -369,6 +401,19 @@ impl PushNotifier {
     /// Sends `push` to every device of `user_id`; forgets devices Apple
     /// says are gone.
     pub async fn deliver(apns: &Apns, store: &Store, user_id: &str, push: &Push) {
+        // Quiet hours are in the server's local time (TZ).
+        let quiet = store
+            .user_prefs(user_id)
+            .ok()
+            .and_then(|p| p.quiet_hours)
+            .is_some_and(|h| in_quiet_hours(&h, chrono::Local::now().time()));
+        let quieter;
+        let push = if quiet {
+            quieter = quieten(push);
+            &quieter
+        } else {
+            push
+        };
         let devices = match store.push_devices(user_id) {
             Ok(d) => d,
             Err(e) => {

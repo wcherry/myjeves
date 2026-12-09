@@ -276,10 +276,10 @@ impl ScheduleView {
 }
 
 pub fn kind_from_str(kind: &str) -> JobKind {
-    if kind == JobKind::Research.as_str() {
-        JobKind::Research
-    } else {
-        JobKind::Interactive
+    match kind {
+        "research" => JobKind::Research,
+        "watch" => JobKind::Watch,
+        _ => JobKind::Interactive,
     }
 }
 
@@ -364,6 +364,26 @@ impl Schedules {
         Ok(())
     }
 
+    /// Checks timing for a kind: watchers repeat, and no more often than
+    /// `watch_min_interval_minutes`.
+    fn validate_for(&self, kind: JobKind, spec: &Spec) -> Result<()> {
+        let cfg = &self.config.scheduler;
+        if kind == JobKind::Watch {
+            if spec.is_once() {
+                bail!(
+                    "a watcher repeats: give it a cron or an interval (weekly unless asked otherwise)"
+                );
+            }
+            spec.validate(
+                cfg.watch_min_interval_minutes.max(cfg.min_interval_minutes),
+                Utc::now(),
+            )
+            .map_err(|e| anyhow::anyhow!("{e} for a watcher"))
+        } else {
+            spec.validate(cfg.min_interval_minutes, Utc::now())
+        }
+    }
+
     /// One of `user_id`'s schedules.
     fn owned(&self, user_id: &str, id: &str) -> Result<Option<ScheduleRow>> {
         Ok(self.store.schedule(id)?.filter(|s| s.user_id == user_id))
@@ -379,7 +399,7 @@ impl Schedules {
             );
         }
         let now = Utc::now();
-        new.spec.validate(cfg.min_interval_minutes, now)?;
+        self.validate_for(new.kind, &new.spec)?;
         let next = self
             .next_after(&new.spec, now)
             .await?
@@ -427,8 +447,10 @@ impl Schedules {
             row.catch_up = c;
         }
         if let Some(spec) = &patch.spec {
-            spec.validate(self.config.scheduler.min_interval_minutes, Utc::now())?;
             row.spec = spec.to_json();
+        }
+        if patch.spec.is_some() || patch.kind.is_some() {
+            self.validate_for(kind_from_str(&row.kind), &Spec::from_json(&row.spec)?)?;
         }
         if let Some(e) = patch.enabled {
             row.enabled = e;

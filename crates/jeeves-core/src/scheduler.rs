@@ -34,6 +34,37 @@ pub struct Scheduler {
     running: Mutex<HashSet<String>>,
 }
 
+/// Already-reported items shown to a watcher (the tool dedupes anyway).
+const WATCH_SEEN_SHOWN: usize = 30;
+
+/// The prompt a watcher's check gets.
+fn watch_prompt(view: &ScheduleView, seen: &[crate::store::WatchItem]) -> String {
+    let seen = if seen.is_empty() {
+        "Nothing yet: this is the first check, so everything you find is new.".to_string()
+    } else {
+        seen.iter()
+            .map(|i| match &i.url {
+                Some(u) => format!("- {} ({u})", i.title),
+                None => format!("- {}", i.title),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "Watcher \"{}\" ({}). Nobody is waiting: check for news and report it.\n\n\
+         Look for: {}\n\n\
+         Search the web (prefer official sites, feeds and event listings; \"near me\" means the \
+         user's home location). Then call watch_report once with every relevant item you found, \
+         each with its URL; it says which ones are new. Your final answer is sent to the user's \
+         phone only if something is new: list just the new items, one short line each with its \
+         link. If nothing is new, answer \"Nothing new.\"\n\n\
+         Already reported (newest first):\n{seen}",
+        view.row.title,
+        view.describe(),
+        view.row.prompt
+    )
+}
+
 /// The prompt a scheduled run gets.
 fn scheduled_prompt(view: &ScheduleView) -> String {
     format!(
@@ -160,15 +191,25 @@ impl Scheduler {
         let dispatched = self.dispatcher.start(
             Start {
                 user_id: view.row.user_id.clone(),
-                prompt: scheduled_prompt(view),
+                prompt: if view.kind == JobKind::Watch {
+                    let seen = self.schedules.store().watch_items(&id, WATCH_SEEN_SHOWN)?;
+                    watch_prompt(view, &seen)
+                } else {
+                    scheduled_prompt(view)
+                },
                 source: SCHEDULE_SOURCE.into(),
                 conversation: format!("schedule:{id}"),
                 kind: view.kind,
                 title: view.row.title.clone(),
                 schedule_id: Some(id.clone()),
                 retry_of: None,
+                // Watchers get the reported items instead of earlier runs.
                 history: Some((
-                    self.schedules.config().scheduler.history_runs,
+                    if view.kind == JobKind::Watch {
+                        0
+                    } else {
+                        self.schedules.config().scheduler.history_runs
+                    },
                     HISTORY_HOURS,
                 )),
             },

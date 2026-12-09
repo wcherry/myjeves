@@ -95,6 +95,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/invite", post(admin_invite))
         .route("/admin/users/{id}/{action}", post(admin_user_action))
         .route("/settings", get(settings_page))
+        .route("/settings/location", post(save_location))
+        .route("/settings/quiet", post(save_quiet_hours))
         .route("/settings/neutrino", post(save_neutrino))
         .route("/settings/neutrino/remove", post(remove_neutrino))
         .route("/settings/email", post(add_email))
@@ -584,6 +586,20 @@ async fn audit_page(
 #[derive(Deserialize)]
 struct AskForm {
     prompt: String,
+    /// A job to reply to: the reply joins its conversation (a schedule's
+    /// check-ins, for one).
+    #[serde(default)]
+    reply_to: Option<String>,
+}
+
+/// The conversation a reply to `job_id` joins; `None` if the job isn't the
+/// user's (or has no conversation).
+fn reply_conversation(
+    state: &AppState,
+    user: &CurrentUser,
+    job_id: &str,
+) -> Result<Option<String>> {
+    Ok(own_job(state, user, job_id)?.and_then(|j| j.conversation))
 }
 
 async fn ask_form(
@@ -595,11 +611,19 @@ async fn ask_form(
     if prompt.is_empty() {
         return Redirect::to("/").into_response();
     }
+    let conversation = match form.reply_to.as_deref().filter(|r| !r.is_empty()) {
+        None => WEB_CONVERSATION.to_string(),
+        Some(job) => match reply_conversation(&state, &user, job) {
+            Ok(Some(c)) => c,
+            Ok(None) => return not_found(&user, "job"),
+            Err(e) => return internal_error(e),
+        },
+    };
     let ask = Ask {
         user_id: user.id().to_string(),
         prompt: prompt.to_string(),
         source: "web".into(),
-        conversation: WEB_CONVERSATION.into(),
+        conversation,
     };
     // The job runs on; its page shows progress and any confirmation.
     match state.dispatcher.dispatch(ask, state.confirmer()).await {
@@ -682,6 +706,10 @@ struct ApiAsk {
     /// The answer will be spoken (Siri, HA Assist): ask for short plain speech.
     #[serde(default)]
     voice: bool,
+    /// A job to reply to (e.g. a coach check-in): the reply joins that
+    /// job's conversation instead of `conversation`.
+    #[serde(default)]
+    reply_to: Option<String>,
 }
 
 /// Starts a job. Interactive answers are awaited (up to `web.api_wait_secs`);
@@ -700,7 +728,17 @@ async fn api_ask(
         )
             .into_response();
     }
-    let conversation = api_conversation(body.conversation);
+    let conversation = match body.reply_to.as_deref().filter(|r| !r.is_empty()) {
+        None => api_conversation(body.conversation),
+        Some(job) => match reply_conversation(&state, &user, job) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, Json(json!({"error": "no such job"})))
+                    .into_response();
+            }
+            Err(e) => return internal_error(e),
+        },
+    };
     let ask = Ask {
         user_id: user.id().to_string(),
         prompt: prompt.to_string(),
@@ -724,7 +762,7 @@ async fn api_ask(
         }
     };
     match job.kind {
-        JobKind::Research => Json(json!({
+        JobKind::Research | JobKind::Watch => Json(json!({
             "job_id": job.job_id,
             "kind": JobKind::Research.as_str(),
             "status": "running",
@@ -1098,9 +1136,14 @@ fn settings_view(state: &AppState, user: &CurrentUser, note: Option<(bool, Strin
     } else {
         None
     };
+    let prefs = match state.store.user_prefs(user.id()) {
+        Ok(p) => p,
+        Err(e) => return internal_error(e),
+    };
     views::settings(
         nav(user),
         secrets.as_ref(),
+        &prefs,
         user.0.ha_allowed,
         note.as_ref().map(|(ok, t)| (*ok, t.as_str())),
     )
@@ -1118,6 +1161,109 @@ async fn settings_page(
 struct NeutrinoForm {
     url: String,
     token: String,
+}
+
+#[derive(Deserialize)]
+struct LocationForm {
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    region: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    timezone: String,
+}
+
+/// Checks the location form: `Ok(None)` when it is all empty.
+fn parse_location(form: &LocationForm) -> Result<Option<jeeves_core::UserLocation>, &'static str> {
+    let field = |s: &str| {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!s.is_empty()).then_some(s)
+    };
+    let loc = jeeves_core::UserLocation {
+        city: field(&form.city),
+        region: field(&form.region),
+        country: field(&form.country).map(|c| c.to_uppercase()),
+        timezone: field(&form.timezone),
+    };
+    if [&loc.city, &loc.region, &loc.timezone]
+        .iter()
+        .any(|f| f.as_ref().is_some_and(|f| f.chars().count() > 64))
+    {
+        return Err("Keep each field under 64 characters.");
+    }
+    if loc
+        .country
+        .as_ref()
+        .is_some_and(|c| c.len() != 2 || !c.chars().all(|ch| ch.is_ascii_alphabetic()))
+    {
+        return Err("Country is a two-letter code, like US or GB.");
+    }
+    if loc.timezone.as_ref().is_some_and(|t| {
+        !t.contains('/')
+            || !t
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+    }) {
+        return Err("Time zone looks like America/Los_Angeles.");
+    }
+    Ok((loc != jeeves_core::UserLocation::default()).then_some(loc))
+}
+
+async fn save_location(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Form(form): Form<LocationForm>,
+) -> Response {
+    let note = match parse_location(&form) {
+        Err(why) => (false, why.to_string()),
+        Ok(loc) => match state.store.set_user_location(user.id(), loc.as_ref()) {
+            Ok(()) if loc.is_some() => (true, "Home location saved.".into()),
+            Ok(()) => (true, "Home location cleared.".into()),
+            Err(e) => return internal_error(e),
+        },
+    };
+    settings_view(&state, &user, Some(note))
+}
+
+#[derive(Deserialize)]
+struct QuietForm {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+}
+
+async fn save_quiet_hours(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Form(form): Form<QuietForm>,
+) -> Response {
+    let parse = |t: &str| {
+        chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M")
+            .ok()
+            .map(|t| t.format("%H:%M").to_string())
+    };
+    let note = match (form.from.trim(), form.to.trim()) {
+        ("", "") => match state.store.set_quiet_hours(user.id(), None) {
+            Ok(()) => (true, "No quiet hours.".to_string()),
+            Err(e) => return internal_error(e),
+        },
+        (from, to) => match (parse(from), parse(to)) {
+            (Some(f), Some(t)) if f != t => {
+                match state.store.set_quiet_hours(user.id(), Some((&f, &t))) {
+                    Ok(()) => (true, format!("Quiet from {f} to {t}.")),
+                    Err(e) => return internal_error(e),
+                }
+            }
+            _ => (
+                false,
+                "Give two different times, like 22:00 and 07:00.".into(),
+            ),
+        },
+    };
+    settings_view(&state, &user, Some(note))
 }
 
 async fn save_neutrino(
