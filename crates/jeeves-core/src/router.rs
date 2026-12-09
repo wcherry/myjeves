@@ -16,7 +16,7 @@ use crate::store::Store;
 const ROUTER_PROMPT: &str = "\
 You route messages sent to Jeeves, a personal assistant. Decide how each message should be handled.
 
-- \"interactive\": answer now, while the user waits. Questions with a short answer, quick lookups, small talk, follow-ups, and actions such as controlling devices or managing reminders. When unsure, choose this.
+- \"interactive\": answer now, while the user waits. Questions with a short answer, quick lookups, small talk, follow-ups, and actions such as controlling devices or managing reminders. Also anything that sets up future or repeated work: watching for news (\"tell me when…\", \"keep an eye out for…\", \"let me know if…\"), recurring digests, check-ins and coaching, and managing those schedules, even when the work itself involves research. When unsure, choose this.
 - \"research\": a background job that reads many sources and produces a substantial written result, such as a trip plan, a report, a comparison of options, or a learning plan. The user is told it has started and gets the result later.
 
 Also give a short title (at most 8 words) describing the task.

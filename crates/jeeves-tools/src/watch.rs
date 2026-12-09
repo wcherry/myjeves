@@ -84,9 +84,12 @@ impl Tool for WatchReport {
     }
 
     fn description(&self) -> &str {
-        "Report every relevant item this watcher check found (articles, episodes, books, events), \
-         each with its URL. Returns which ones are new: only those go to the user. Call it once, \
-         after searching."
+        "Report every relevant item this watcher check found (articles, episodes, books, events). \
+         Returns which ones are new: only those go to the user. Call it once, after searching. \
+         Items are matched by URL, so give each item its own page (the episode, the event). If you \
+         only have a shared page (a ticket site's artist page, a podcast's main page), leave url out \
+         and write the title as what, where and when (\"Talk, Huntington WV, 2027-03-31\"), reusing \
+         the exact title from the already-reported list for an item seen before."
     }
 
     fn input_schema(&self) -> Value {
@@ -99,8 +102,8 @@ impl Tool for WatchReport {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "title": {"type": "string", "description": "What it is, with its date if known, e.g. \"Talk in Austin, May 3 2027\"."},
-                            "url": {"type": "string", "description": "The page it is on."}
+                            "title": {"type": "string", "description": "What it is, with where and when if known, e.g. \"Talk, Austin TX, 2027-05-03\"."},
+                            "url": {"type": "string", "description": "The item's own page; leave out if only a shared listing page is known."}
                         },
                         "required": ["title"],
                         "additionalProperties": false

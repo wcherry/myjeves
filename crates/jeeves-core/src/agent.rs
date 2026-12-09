@@ -417,8 +417,28 @@ impl Agent {
         } else {
             ""
         };
+        let home = self
+            .store
+            .user_prefs(&run.request.user_id)
+            .ok()
+            .and_then(|p| p.location)
+            .or_else(|| self.config.tools.location.clone())
+            .map(|l| {
+                let place = [&l.city, &l.region, &l.country]
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if place.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nUser's home (\"near me\"): {place}")
+                }
+            })
+            .unwrap_or_default();
         let first = Message::user_text(format!(
-            "<context>\nCurrent time: {}{reply_style}\n</context>\n\n{}",
+            "<context>\nCurrent time: {}{home}{reply_style}\n</context>\n\n{}",
             now.format("%A %Y-%m-%d %H:%M (UTC%:z)"),
             run.request.prompt,
         ));

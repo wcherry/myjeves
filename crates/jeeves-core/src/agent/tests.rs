@@ -938,4 +938,17 @@ async fn web_search_uses_the_users_location() {
     };
     assert_eq!(city(0), "Household", "no user location: the household's");
     assert_eq!(city(1), "Austin");
+    // The model is told too, so it can say where it looked.
+    let context = |i: usize| {
+        h.llm.requests()[i].messages[0].content[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(context(0).contains("User's home (\"near me\"): Household"));
+    assert!(
+        context(1).contains("User's home (\"near me\"): Austin, US"),
+        "{}",
+        context(1)
+    );
 }
