@@ -76,6 +76,7 @@ struct JobRow: View {
         case "voice": return "voice"
         case "web": return "dashboard"
         case "api": return "app / API"
+        case "rule": return "home rule"
         default: return job.source
         }
     }

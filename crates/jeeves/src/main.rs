@@ -223,6 +223,16 @@ fn claude_client(config: &Config) -> Result<ClaudeClient> {
 }
 
 /// Connects to Home Assistant if it is configured.
+/// Home rules need Home Assistant and `[rules] enabled`.
+fn home_rules(
+    config: &Arc<Config>,
+    store: &Arc<Store>,
+    ha: &Option<Arc<jeeves_ha::Ha>>,
+) -> Option<Arc<jeeves_core::HomeRules>> {
+    (ha.is_some() && config.rules.enabled)
+        .then(|| Arc::new(jeeves_core::HomeRules::new(store.clone(), config.clone())))
+}
+
 async fn connect_ha(config: &Config) -> Result<Option<Arc<jeeves_ha::Ha>>> {
     let Some(ha) = jeeves_ha::Ha::from_env(&config.home_assistant)? else {
         tracing::info!(
@@ -433,6 +443,7 @@ async fn serve(config: Config) -> Result<()> {
 
     let ha = connect_ha(&config).await?;
     let schedules = schedules(&config, &store, &ha);
+    let rules = home_rules(&config, &store, &ha);
     let push = push_notifier(&config, &store)?;
     let tools = Arc::new(users::UserTools::new(
         config.clone(),
@@ -441,6 +452,7 @@ async fn serve(config: Config) -> Result<()> {
         secrets.clone(),
         ha.clone(),
         schedules.clone(),
+        rules.clone(),
     ));
     // Each interface passes its own confirmer per job; this default is unused.
     let mut agent = Agent::new(
@@ -467,13 +479,37 @@ async fn serve(config: Config) -> Result<()> {
 
     // Scheduled runs and re-runs ask for confirmation on the dashboard.
     let confirmations: Arc<jeeves_web::confirm::WebConfirmations> = Arc::default();
-    if let Some(push) = push {
+    if let Some(push) = push.clone() {
         confirmations.set_notifier(push);
     }
     let confirmer = Arc::new(jeeves_web::confirm::WebConfirmer {
         confirmations: confirmations.clone(),
         timeout: std::time::Duration::from_secs(config.chat.confirm_timeout_secs),
     });
+    let rules_loop = {
+        let listener = match (&ha, &rules) {
+            (Some(ha), Some(rules)) => {
+                let runner = Arc::new(jeeves_core::RuleRunner::new(
+                    rules.clone(),
+                    web_dispatcher.clone(),
+                    confirmer.clone(),
+                    push.clone(),
+                ));
+                Some(jeeves_ha::events::listen(
+                    ha.clone(),
+                    rules.clone(),
+                    Arc::new(move |fired| runner.fire_all(fired)),
+                ))
+            }
+            _ => None,
+        };
+        async move {
+            match listener {
+                Some(listener) => listener.await,
+                None => std::future::pending::<()>().await,
+            }
+        }
+    };
     let scheduler = Arc::new(Scheduler::new(schedules, web_dispatcher.clone(), confirmer));
     let resumed = scheduler.resume_interrupted(&interrupted);
     if !resumed.is_empty() {
@@ -501,6 +537,7 @@ async fn serve(config: Config) -> Result<()> {
         config: config.clone(),
         confirmations,
         scheduler: config.scheduler.enabled.then_some(scheduler),
+        rules,
         secrets,
         checker: Some(Arc::new(users::Checker {
             config: config.clone(),
@@ -517,6 +554,7 @@ async fn serve(config: Config) -> Result<()> {
         result = web => result,
         result = matrix => result,
         () = scheduler_loop => Ok(()),
+        () = rules_loop => Ok(()),
         _ = shutdown_signal() => {
             eprintln!("jeeves: shutting down");
             Ok(())
@@ -587,6 +625,7 @@ async fn ask(config: Config, role: String, user: Option<&str>, prompt: String) -
         secrets(&store)?,
         ha.clone(),
         schedules(&config, &store, &ha),
+        home_rules(&config, &store, &ha),
     ));
 
     let confirmer: Arc<dyn Confirmer> = if std::io::stdin().is_terminal() {

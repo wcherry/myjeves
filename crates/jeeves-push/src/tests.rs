@@ -181,6 +181,30 @@ fn confirmations_get_buttons_and_expire() {
 }
 
 #[test]
+fn fired_rules_send_their_message() {
+    let notice = Notice::RuleFired {
+        rule_id: "r1".into(),
+        user_id: "u".into(),
+        title: "Garage left open".into(),
+        message: "Garage door has been open for 10 minutes.".into(),
+    };
+    let push = push_for(&notice, &PushConfig::default(), 600).unwrap();
+    assert_eq!(push.payload["aps"]["alert"]["title"], "Garage left open");
+    assert_eq!(
+        push.payload["aps"]["alert"]["body"],
+        "Garage door has been open for 10 minutes."
+    );
+    assert_eq!(push.payload["rule_id"], "r1");
+    assert!(push.payload.get("job_id").is_none());
+    let private = PushConfig {
+        include_text: false,
+        ..PushConfig::default()
+    };
+    let push = push_for(&notice, &private, 600).unwrap();
+    assert_eq!(push.payload["aps"]["alert"]["body"], "A home rule fired.");
+}
+
+#[test]
 fn clipping_counts_characters() {
     assert_eq!(clip("  short  ", 10), "short");
     assert_eq!(clip("ééééééééééé", 5), "éééé…");

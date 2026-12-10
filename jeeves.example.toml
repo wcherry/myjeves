@@ -97,6 +97,14 @@ max_retries = 3                  # failed runs retry after 2, 10, 30 minutes
 history_runs = 2                 # earlier runs of a schedule given as context
 watch_min_interval_minutes = 1440  # watchers (news checks) run at most daily
 
+# Home rules: alerts and reactions when Home Assistant changes ("tell me when
+# the printer finishes"). Need Home Assistant.
+[rules]
+enabled = true
+max_rules = 30                   # per person
+default_cooldown_minutes = 15    # quiet time after a rule fires (minimum 1)
+max_agent_runs_per_day = 20      # per person; rules that only notify are free
+
 # Home Assistant. Enabled when both environment variables are set (.env).
 [home_assistant]
 url_env = "JEEVES_HA_URL"

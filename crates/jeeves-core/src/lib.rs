@@ -10,6 +10,7 @@ pub mod notify;
 pub mod policy;
 pub mod pricing;
 pub mod router;
+pub mod rules;
 pub mod schedule;
 pub mod scheduler;
 pub mod secrets;
@@ -22,17 +23,21 @@ pub use agent::{
 pub use chat::{ChatService, ChatSink, IncomingMessage};
 pub use config::{
     ChatConfig, Config, EmailAccount, EmailConfig, HomeAssistantConfig, MatrixConfig,
-    NeutrinoConfig, PushConfig, SchedulerConfig, UserLocation, WebConfig,
+    NeutrinoConfig, PushConfig, RulesConfig, SchedulerConfig, UserLocation, WebConfig,
 };
 pub use dispatch::{Ask, Dispatched, Dispatcher, Start};
 pub use notify::{Notice, Notifier};
 pub use policy::{ConfirmRequest, Confirmer, Decision, DenyAll, PolicyConfig, ToolClass};
 pub use pricing::PricingConfig;
 pub use router::{Route, Router};
+pub use rules::{
+    EntitySnapshot, Firing, HomeRules, NewRule, RULE_SOURCE, RuleAction, RulePatch, RuleRunner,
+    RuleView, Trigger,
+};
 pub use schedule::{NewSchedule, SchedulePatch, ScheduleView, Schedules, Spec, SunEvent, SunTimes};
 pub use scheduler::Scheduler;
 pub use secrets::{EmailCreds, NeutrinoCreds, SecretBox, Secrets, UserSecrets};
 pub use store::{
-    InviteRow, NewUser, PushDevice, ScheduleRow, Store, UserPrefs, UserRow, WatchItem,
+    InviteRow, NewUser, PushDevice, RuleRow, ScheduleRow, Store, UserPrefs, UserRow, WatchItem,
 };
 pub use tool::{SharedTools, Tool, ToolContext, ToolRegistry, ToolSource, usable_read_only};

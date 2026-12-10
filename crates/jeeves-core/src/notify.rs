@@ -20,6 +20,13 @@ pub enum Notice {
         /// How long it ran.
         seconds: u64,
     },
+    /// A home rule fired and its action is a notification.
+    RuleFired {
+        rule_id: String,
+        user_id: String,
+        title: String,
+        message: String,
+    },
     /// A job waits for the user to allow or decline an action.
     Confirmation {
         id: u64,

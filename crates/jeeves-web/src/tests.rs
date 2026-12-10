@@ -145,12 +145,14 @@ fn app(responses: Vec<Value>) -> App {
         store.clone(),
         Some(jeeves_core::SecretBox::new(KEY).unwrap()),
     ));
+    let rules = Arc::new(jeeves_core::HomeRules::new(store.clone(), config.clone()));
     let state = Arc::new(AppState {
         dispatcher,
         store,
         config,
         confirmations: Arc::default(),
         scheduler: Some(scheduler),
+        rules: Some(rules),
         secrets,
         checker: None,
         limiter: auth::RateLimiter::default(),
@@ -1051,6 +1053,85 @@ async fn users_only_see_their_own_things() {
     )
     .await;
     assert_eq!(me["username"], "bob");
+}
+
+#[tokio::test]
+async fn home_rules_are_listed_and_managed_by_their_owner() {
+    let app = app(vec![]);
+    let cookie = app.login().await;
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(
+        !page.contains("Home rules"),
+        "only with Home Assistant access"
+    );
+
+    app.state.store.set_ha_allowed(&app.user, true).unwrap();
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(page.contains("Home rules") && page.contains("tell me when the printer finishes"));
+
+    let rules = app.state.rules.clone().unwrap();
+    let id = rules
+        .create(
+            &app.user,
+            jeeves_core::NewRule {
+                title: "Garage <left> open".into(),
+                trigger: jeeves_core::Trigger::from_value(&json!({
+                    "entity_id": "cover.garage_door", "state": "open", "for_minutes": 10,
+                    "between": {"from": "22:00", "to": "06:00"}
+                }))
+                .unwrap(),
+                action: jeeves_core::RuleAction::Notify("{name} is still open".into()),
+                cooldown_minutes: None,
+                created_by_job: None,
+            },
+        )
+        .unwrap()
+        .row
+        .id;
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(page.contains("Garage &lt;left&gt; open"), "escaped title");
+    assert!(page.contains("cover.garage_door is open for 10 min, between 22:00 and 06:00"));
+    assert!(page.contains("{name} is still open") && page.contains("never"));
+
+    // Someone else can't touch it.
+    add_user(&app.state.store, "bob", "bob's long password", "user");
+    let bob = app.login_as("bob", "bob's long password").await;
+    for action in ["pause", "delete"] {
+        let resp = app
+            .send(form(
+                Method::POST,
+                &format!("/rules/{id}/{action}"),
+                Some(&bob),
+                "",
+            ))
+            .await;
+        assert_ne!(resp.status(), StatusCode::SEE_OTHER, "{action}");
+    }
+    assert!(rules.get(&app.user, &id).unwrap().unwrap().row.enabled);
+
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/rules/{id}/pause"),
+            Some(&cookie),
+            "",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(!rules.get(&app.user, &id).unwrap().unwrap().row.enabled);
+    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    assert!(page.contains(&format!("/rules/{id}/resume")));
+
+    let resp = app
+        .send(form(
+            Method::POST,
+            &format!("/rules/{id}/delete"),
+            Some(&cookie),
+            "",
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(rules.list(&app.user).unwrap().is_empty());
 }
 
 #[tokio::test]

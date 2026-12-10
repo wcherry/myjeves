@@ -76,6 +76,8 @@ pub struct AppState {
     pub confirmations: Arc<WebConfirmations>,
     /// `None` when the scheduler is off.
     pub scheduler: Option<Arc<Scheduler>>,
+    /// `None` without Home Assistant or with rules off.
+    pub rules: Option<Arc<jeeves_core::HomeRules>>,
     pub secrets: Arc<Secrets>,
     pub checker: Option<Arc<dyn SettingsCheck>>,
     pub limiter: RateLimiter,
@@ -109,6 +111,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/jobs/{id}", get(job_page))
         .route("/confirm/{id}", post(confirm))
         .route("/schedules/{id}/{action}", post(schedule_action))
+        .route("/rules/{id}/{action}", post(rule_action))
         .route("/audit", get(audit_page))
         .route("/logout", post(logout))
         .route("/api/ask", post(api_ask))
@@ -509,10 +512,16 @@ async fn home(
             Some(s) => s.schedules().list(uid)?,
             None => Vec::new(),
         };
+        // Shown only to accounts that may use Home Assistant.
+        let rules = match &state.rules {
+            Some(r) if state.store.user(uid)?.is_some_and(|u| u.ha_allowed) => Some(r.list(uid)?),
+            _ => None,
+        };
         Ok(views::home(
             nav(&user),
             &state.confirmations.list(uid),
             &schedules,
+            rules.as_deref(),
             &jobs,
             &month,
             &label,
@@ -654,6 +663,38 @@ async fn confirm(
             "That confirmation was already answered or has expired (unanswered requests are declined).",
         )
         .into_response(),
+    }
+}
+
+async fn rule_action(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Path((id, action)): Path<(String, String)>,
+) -> Response {
+    let uid = user.id();
+    let Some(rules) = &state.rules else {
+        return not_found(&user, "rule");
+    };
+    let result = match action.as_str() {
+        "pause" | "resume" => rules
+            .update(
+                uid,
+                &id,
+                jeeves_core::RulePatch {
+                    enabled: Some(action == "resume"),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ()),
+        "delete" => match rules.delete(uid, &id) {
+            Ok(false) => return not_found(&user, "rule"),
+            r => r.map(|_| ()),
+        },
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match result {
+        Ok(()) => Redirect::to("/#rules").into_response(),
+        Err(e) => views::message(nav(&user), "Couldn't do that", &format!("{e:#}")).into_response(),
     }
 }
 

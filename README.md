@@ -64,6 +64,13 @@ The dashboard: ask box, jobs (running jobs refresh by themselves), each job's an
 
 Add `JEEVES_HA_URL` and `JEEVES_HA_TOKEN` to `.env` (token: HA profile → Security → Long-lived access tokens), then switch Home Assistant on for each person on the admin page. Then ask things like "dim the den reading lights to 30%", "what's playing in the living room?" or "turn the bedroom light on slowly 30 minutes before sunrise every day". Timed requests become HA automations with ids starting `jeeves_`, so they keep working when Jeeves is down. Research jobs never get the HA tools.
 
+**Home rules:** "tell me when the printer finishes", "if the garage door is open for 10 minutes after 10pm, let me know", "warn me when a door lock battery drops below 15%". Jeeves listens to Home Assistant's live event stream and fires a rule when its condition becomes true: a state, an attribute, or a number above or below a limit, optionally held for some minutes and only within a daily time window. A window also catches things left as they were: a garage door opened at 9pm fires at 10pm. A rule fires again only after the condition was false in between and its cooldown (15 minutes unless you ask otherwise, at least 1) has passed.
+
+- Most rules just send a notification: no model call, free.
+- Ask for judgment ("when the print finishes, check the camera and tell me if it failed") and the rule starts the assistant instead. Each firing costs a model run, at most 20 a day per person (`[rules] max_agent_runs_per_day`); locks and the like still wait for your OK.
+- Rules show under **Home rules** on the dashboard (pause, resume, delete), or ask "what home rules do I have?". Only people with Home Assistant access can make them. A rule doesn't fire for what is already true when it's made; Jeeves tells you if that's the case.
+- Device-to-device reactions with no message (motion turns a light on) still belong in an HA automation, which runs even when Jeeves is down.
+
 Check the connection without the model: `cargo run -p jeeves-ha --example ha_probe`.
 
 ### Neutrino (calendar, tasks, reminders)

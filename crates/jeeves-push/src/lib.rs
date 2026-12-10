@@ -263,6 +263,30 @@ pub fn push_for(notice: &Notice, config: &PushConfig, confirm_timeout_secs: u64)
                 expires_at: None,
             })
         }
+        Notice::RuleFired {
+            rule_id,
+            user_id: _,
+            title,
+            message,
+        } => {
+            let body = if config.include_text {
+                clip(message, BODY_CHARS)
+            } else {
+                "A home rule fired.".to_string()
+            };
+            Some(Push {
+                payload: json!({
+                    "aps": {
+                        "alert": {"title": clip(title, 60), "body": body},
+                        "sound": "default",
+                        "thread-id": "rules",
+                    },
+                    "rule_id": rule_id,
+                }),
+                collapse_id: None,
+                expires_at: None,
+            })
+        }
         Notice::Confirmation {
             id,
             job_id,
@@ -452,9 +476,9 @@ impl Notifier for PushNotifier {
             return;
         };
         let user_id = match &notice {
-            Notice::JobFinished { user_id, .. } | Notice::Confirmation { user_id, .. } => {
-                user_id.clone()
-            }
+            Notice::JobFinished { user_id, .. }
+            | Notice::Confirmation { user_id, .. }
+            | Notice::RuleFired { user_id, .. } => user_id.clone(),
         };
         let apns = self.apns.clone();
         let store = self.store.clone();

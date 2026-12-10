@@ -409,3 +409,100 @@ async fn sun_times_come_from_sun_sun() {
         .to_string();
     assert!(err.contains("next_setting"), "{err}");
 }
+
+#[tokio::test]
+async fn rules_are_made_for_real_entities_and_report_what_is_true_now() {
+    use crate::rule_tools::{DeleteRule, ListRules, UpdateRule};
+    let (ha, _) = ha(TOKEN).await;
+    let store = Arc::new(jeeves_core::Store::open_in_memory().unwrap());
+    let rules = Arc::new(jeeves_core::HomeRules::new(
+        store,
+        Arc::new(jeeves_core::Config::default()),
+    ));
+    let mut registry = jeeves_core::ToolRegistry::new();
+    rule_tools::register(&mut registry, ha.clone(), rules.clone()).unwrap();
+    let create = registry.get("ha_rule_create").unwrap();
+    assert_eq!(create.class(), ToolClass::ReversibleWrite);
+
+    let out = parse(
+        &create
+            .call(
+                json!({
+                    "title": "Shades left open",
+                    "trigger": {"entity_id": ["cover.den_shades", "lock.front_door"], "state": "open", "for_minutes": 30},
+                    "notify": "{name} has been open for half an hour."
+                }),
+                &ctx(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        out["when"],
+        "cover.den_shades or lock.front_door is open for 30 min"
+    );
+    assert_eq!(out["cooldown_minutes"], 15);
+    assert_eq!(out["entities_now"][0]["now"], "open");
+    assert_eq!(out["entities_now"][0]["matches_now"], true);
+    assert_eq!(out["entities_now"][1]["matches_now"], false);
+    let id = out["id"].as_str().unwrap().to_string();
+
+    // Unknown entities, both actions, scheduled runs: refused.
+    for (input, source) in [
+        (
+            json!({"title": "x", "trigger": {"entity_id": "cover.garage", "state": "open"}, "notify": "x"}),
+            "",
+        ),
+        (
+            json!({"title": "x", "trigger": {"entity_id": "cover.den_shades", "state": "open"}, "notify": "x", "task": "y"}),
+            "",
+        ),
+        (
+            json!({"title": "x", "trigger": {"entity_id": "cover.den_shades", "state": "open"}, "notify": "x"}),
+            "schedule",
+        ),
+        (
+            json!({"title": "x", "trigger": {"entity_id": "cover.den_shades", "state": "open"}, "notify": "x"}),
+            "rule",
+        ),
+    ] {
+        let ctx = ToolContext {
+            source: source.into(),
+            ..ctx()
+        };
+        assert!(
+            create.call(input.clone(), &ctx).await.is_err(),
+            "{input} {source}"
+        );
+    }
+
+    let out = parse(
+        &UpdateRule {
+            ha: ha.clone(),
+            rules: rules.clone(),
+        }
+        .call(
+            json!({"id": id, "task": "Check whether anyone is home and close them if not.", "enabled": false}),
+            &ctx(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(
+        out["task"],
+        "Check whether anyone is home and close them if not."
+    );
+    assert_eq!(out["enabled"], false);
+    let list = parse(
+        &ListRules(rules.clone())
+            .call(json!({}), &ctx())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(list["rules"].as_array().unwrap().len(), 1);
+    DeleteRule(rules.clone())
+        .call(json!({"id": id}), &ctx())
+        .await
+        .unwrap();
+    assert!(rules.list("").unwrap().is_empty());
+}

@@ -99,7 +99,7 @@ One chat or voice request goes through the router and then the agent loop with t
 - *"Run my bedtime routine"*: the router resolves it against a cached index of HA scripts, scenes and entities (names, aliases, areas) and calls `script.turn_on`. Unmatched or ambiguous requests get a clarifying question.
 - *"Turn on the bedroom lights slowly 30 minutes before sunrise"*: myjeves **creates an HA automation** rather than scheduling it itself (sun trigger with offset `-00:30:00`, `light.turn_on` with `transition: 1800`). HA is the right place for device timing because it keeps working if myjeves is down. Automations myjeves creates are tagged `jeeves_` so they can be listed, edited or removed.
   - Caveat: long transitions depend on the bulb or integration. Some cap or ignore `transition`. The fallback is a stepped brightness script.
-- Event reactions (later): subscribe to the HA WebSocket for selected entities and route them to rules or the agent.
+- Event reactions ✅ (home rules): Jeeves subscribes to HA's WebSocket and fires rules that notify or start the agent; see "Home rules (as built)".
 
 ## 4. Scheduling
 
@@ -163,7 +163,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 6 ✅ | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
 | 7 (app ✅) | Mobile app: push, confirmations on the go ✅; then watchers (Gladwell) and coach check-ins, which depend on push | — |
 | 8 | MCP server ✅, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
-| Later | Mac agent (local model, macOS apps), email ✅ (read-only questions), event-driven HA rules, Matrix as an optional channel | — |
+| Later | Mac agent (local model, macOS apps), email ✅ (read-only questions), event-driven HA rules ✅, Matrix as an optional channel | — |
 
 ### Phase 1 notes (as built)
 
@@ -268,6 +268,14 @@ One chat or voice request goes through the router and then the agent loop with t
 - Auth: API tokens only (`Authorization: Bearer jvs_…`), never cookies; the token's user owns everything. Requests with a foreign `Origin` are refused (DNS rebinding).
 - Tools: `ask` (dispatched like `/api/ask` with source `mcp`, conversation `api:mcp`, optional `reply_to`; waits `web.api_wait_secs`), `get_job`, `list_jobs`, `list_schedules`. No confirmation tool, by design: another agent must not approve sensitive actions; it's told to wait for the person.
 - Clients: Claude Code (`claude mcp add --transport http`, verified connecting), Claude Desktop through `mcp-remote`. claude.ai remote connectors need public HTTPS + OAuth: not offered.
+
+### Home rules (as built)
+
+- **Rules, not schedules:** table `rules` (migration 0011): a trigger (JSON: `entity_id` one or many, then one of `state` / `not_state` / `above`+`below`, optional `attribute`, `for_minutes`, `between` a local daily window), an action (`notify` with a message, `{name}`/`{state}`/`{entity_id}` filled in, or `agent` with a task), and a cooldown. Only users with Home Assistant access get the tools (`ha_rule_create`, `_list`, `_update`, `_delete`) and see the dashboard section. Scheduled runs and rule runs can't make rules or schedules.
+- **Listener** (`jeeves-ha::events`): one WebSocket to HA for the whole server, `subscribe_events` for `state_changed`, then all states over REST (after subscribing, so nothing slips through). Pings every 30 s, reconnects with 5 s → 2 min backoff, and stays disconnected while no rule is live. `ws://` from the HA URL, `wss://` with rustls (aws-lc-rs provider, webpki roots).
+- **Semantics** (`jeeves-core::rules::Engine`, pure and unit-tested): per rule and entity, "matching since" plus "was the whole condition true". It fires on false → true, re-checked on every event and every 10 s for durations and windows. `for_minutes` counts from HA's `last_changed`, so time before Jeeves started counts. Nothing fires for states loaded on start, or for what is already true when a rule is created or changed. `unavailable`/`unknown` match only when named.
+- **Firing** (`RuleRunner`): re-reads the rule (paused or deleted: skip), checks the account is active with HA access, then the cooldown (at least 1 minute; a Kasa light was seen reporting on/off/on within a second; at least 5 for agent rules). Notify rules send `Notice::RuleFired` → push (thread `rules`; quiet hours apply). Agent rules start an interactive job with source `rule`, conversation `rule:<id>` (the last 3 firings as history), capped by `rules.max_agent_runs_per_day`; their result is always pushed.
+- **Verified live** against the real HA (no model calls): a notify rule on the test light fired within about 1 s of the light turning on.
 
 ## 10. Open questions
 

@@ -11,12 +11,18 @@ jeeves-core.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest.workspace = true
+# The WebSocket client picks no TLS crypto provider itself: Jeeves hands it
+# an aws-lc-rs config (both providers are in the build, so none is default).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tracing.workspace = true
+webpki-roots = "1"
 
 [dev-dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 dotenvy.workspace = true

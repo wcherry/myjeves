@@ -24,6 +24,8 @@ pub struct UserTools {
     pub secrets: Arc<Secrets>,
     pub ha: Option<Arc<jeeves_ha::Ha>>,
     pub schedules: Arc<Schedules>,
+    /// Home rules; `None` when they are off.
+    pub rules: Option<Arc<jeeves_core::HomeRules>>,
     cache: Mutex<HashMap<String, (Stamp, Arc<ToolRegistry>)>>,
 }
 
@@ -39,6 +41,7 @@ impl UserTools {
         secrets: Arc<Secrets>,
         ha: Option<Arc<jeeves_ha::Ha>>,
         schedules: Arc<Schedules>,
+        rules: Option<Arc<jeeves_core::HomeRules>>,
     ) -> Self {
         Self {
             config,
@@ -47,6 +50,7 @@ impl UserTools {
             secrets,
             ha,
             schedules,
+            rules,
             cache: Mutex::default(),
         }
     }
@@ -58,6 +62,9 @@ impl UserTools {
         jeeves_tools::watch::register(&mut tools, self.store.clone())?;
         if with_ha && let Some(ha) = &self.ha {
             jeeves_ha::register(&mut tools, ha.clone())?;
+            if let Some(rules) = &self.rules {
+                jeeves_ha::rule_tools::register(&mut tools, ha.clone(), rules.clone())?;
+            }
         }
         // Unreadable credentials (no key) leave those tools out rather than
         // stopping the user's jobs.

@@ -3,8 +3,10 @@
 //! every call is classified here (see `policy`) and passes the policy gate.
 
 pub mod client;
+pub mod events;
 pub mod index;
 pub mod policy;
+pub mod rule_tools;
 
 #[cfg(test)]
 mod tests;

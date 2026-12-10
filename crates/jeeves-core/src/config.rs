@@ -24,6 +24,7 @@ pub struct Config {
     pub web: WebConfig,
     pub home_assistant: HomeAssistantConfig,
     pub scheduler: SchedulerConfig,
+    pub rules: RulesConfig,
     pub neutrino: NeutrinoConfig,
     pub push: PushConfig,
     pub email: EmailConfig,
@@ -305,6 +306,30 @@ impl Default for SchedulerConfig {
             max_retries: 3,
             history_runs: 2,
             watch_min_interval_minutes: 24 * 60,
+        }
+    }
+}
+
+/// Home rules: react to Home Assistant changes (`jeeves serve` only).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RulesConfig {
+    pub enabled: bool,
+    pub max_rules: usize,
+    /// Quiet time after a rule fires, unless the rule sets its own.
+    pub default_cooldown_minutes: u32,
+    /// Most runs of the assistant a user's rules start per day (each costs
+    /// a model call); notification-only rules are free and not counted.
+    pub max_agent_runs_per_day: usize,
+}
+
+impl Default for RulesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_rules: 30,
+            default_cooldown_minutes: 15,
+            max_agent_runs_per_day: 20,
         }
     }
 }

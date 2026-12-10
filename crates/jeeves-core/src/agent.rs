@@ -222,7 +222,9 @@ impl Agent {
                 status: status.to_string(),
                 prompt: request.prompt.clone(),
                 text: text.map(str::to_string),
-                scheduled: request.schedule_id.is_some(),
+                // Nobody waits on a rule's run either: always worth a push.
+                scheduled: request.schedule_id.is_some()
+                    || request.source == crate::rules::RULE_SOURCE,
                 seconds: started.elapsed().as_secs(),
             });
         }

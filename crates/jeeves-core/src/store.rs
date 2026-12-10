@@ -258,6 +258,29 @@ const MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX idx_watch_items_job ON watch_items (job_id);
     "#,
     ),
+    (
+        "0011_rules",
+        r#"
+    -- Home rules: react when Home Assistant entities change (see `rules`).
+    CREATE TABLE rules (
+        id               TEXT PRIMARY KEY NOT NULL,
+        user_id          TEXT NOT NULL,
+        title            TEXT NOT NULL,
+        trigger_spec     TEXT NOT NULL,     -- JSON: entities, state, for, between
+        action           TEXT NOT NULL,     -- 'notify' or 'agent'
+        body             TEXT NOT NULL,     -- the message, or the agent's task
+        cooldown_minutes INTEGER NOT NULL,
+        enabled          INTEGER NOT NULL DEFAULT 1,
+        created_at       TEXT NOT NULL,
+        created_by_job   TEXT,
+        last_fired_at    TEXT,
+        last_message     TEXT,
+        last_job_id      TEXT,
+        fire_count       INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_rules_user ON rules (user_id);
+    "#,
+    ),
 ];
 
 /// A user's preferences (see `user_prefs`).
@@ -701,6 +724,125 @@ impl Store {
             params![system, kind, id],
         )?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------ rules
+
+    pub fn create_rule(&self, r: &RuleRow) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO rules (id, user_id, title, trigger_spec, action, body, cooldown_minutes,
+                                enabled, created_at, created_by_job)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                r.id,
+                r.user_id,
+                r.title,
+                r.trigger,
+                r.action,
+                r.body,
+                r.cooldown_minutes,
+                r.enabled,
+                r.created_at,
+                r.created_by_job
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the editable fields; the firing history is left alone.
+    pub fn update_rule(&self, r: &RuleRow) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE rules SET title = ?2, trigger_spec = ?3, action = ?4, body = ?5,
+                              cooldown_minutes = ?6, enabled = ?7
+             WHERE id = ?1",
+            params![
+                r.id,
+                r.title,
+                r.trigger,
+                r.action,
+                r.body,
+                r.cooldown_minutes,
+                r.enabled
+            ],
+        )? > 0)
+    }
+
+    pub fn delete_rule(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM rules WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    pub fn rule(&self, id: &str) -> Result<Option<RuleRow>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {RULE_COLUMNS} FROM rules WHERE id = ?1"),
+                [id],
+                rule_from_row,
+            )
+            .optional()?)
+    }
+
+    /// A user's rules, oldest first.
+    pub fn rules(&self, user_id: &str) -> Result<Vec<RuleRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {RULE_COLUMNS} FROM rules WHERE user_id = ?1 ORDER BY created_at, id"
+        ))?;
+        let rows = stmt.query_map([user_id], rule_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn count_rules(&self, user_id: &str) -> Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM rules WHERE user_id = ?1",
+            [user_id],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
+    /// Enabled rules of active accounts that may use Home Assistant.
+    pub fn live_rules(&self) -> Result<Vec<RuleRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {RULE_COLUMNS} FROM rules
+             WHERE enabled = 1
+               AND EXISTS (SELECT 1 FROM users u
+                           WHERE u.id = rules.user_id AND u.status = 'active' AND u.ha_allowed = 1)
+             ORDER BY created_at, id"
+        ))?;
+        let rows = stmt.query_map([], rule_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records that a rule fired.
+    pub fn rule_fired(
+        &self,
+        id: &str,
+        at: &str,
+        message: &str,
+        job_id: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE rules SET last_fired_at = ?2, last_message = ?3, last_job_id = ?4,
+                              fire_count = fire_count + 1
+             WHERE id = ?1",
+            params![id, at, message, job_id],
+        )?;
+        Ok(())
+    }
+
+    /// Jobs a user's rules started since `since` (RFC 3339).
+    pub fn count_jobs_from(&self, user_id: &str, source: &str, since: &str) -> Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM jobs WHERE user_id = ?1 AND source = ?2 AND created_at >= ?3",
+            params![user_id, source, since],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
     }
 
     // ------------------------------------------------------------ schedules
@@ -1565,6 +1707,48 @@ fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
 
 /// Columns read into a `ScheduleRow`, in `schedule_from_row` order.
 const SCHEDULE_COLUMNS: &str = "id, title, prompt, kind, spec, catch_up, enabled, next_run_at, last_run_at, last_job_id, last_status, failures, created_at, created_by_job, user_id";
+
+/// A stored home rule. `trigger` is JSON (see `rules::Trigger`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RuleRow {
+    pub id: String,
+    pub user_id: String,
+    pub title: String,
+    pub trigger: String,
+    /// `notify` (a notification, no model call) or `agent` (a job).
+    pub action: String,
+    /// The notification text, or the task for the assistant.
+    pub body: String,
+    pub cooldown_minutes: u32,
+    pub enabled: bool,
+    pub created_at: String,
+    pub created_by_job: Option<String>,
+    pub last_fired_at: Option<String>,
+    pub last_message: Option<String>,
+    pub last_job_id: Option<String>,
+    pub fire_count: u32,
+}
+
+const RULE_COLUMNS: &str = "id, user_id, title, trigger_spec, action, body, cooldown_minutes, enabled, created_at, created_by_job, last_fired_at, last_message, last_job_id, fire_count";
+
+fn rule_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RuleRow> {
+    Ok(RuleRow {
+        id: r.get(0)?,
+        user_id: r.get(1)?,
+        title: r.get(2)?,
+        trigger: r.get(3)?,
+        action: r.get(4)?,
+        body: r.get(5)?,
+        cooldown_minutes: r.get(6)?,
+        enabled: r.get(7)?,
+        created_at: r.get(8)?,
+        created_by_job: r.get(9)?,
+        last_fired_at: r.get(10)?,
+        last_message: r.get(11)?,
+        last_job_id: r.get(12)?,
+        fire_count: r.get(13)?,
+    })
+}
 
 /// A stored schedule. `spec` is JSON (see `schedule::Spec`).
 #[derive(Debug, Clone, Default, PartialEq)]

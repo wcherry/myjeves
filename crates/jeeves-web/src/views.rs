@@ -277,6 +277,7 @@ pub fn home(
     nav: Nav<'_>,
     pending: &[PendingView],
     schedules: &[ScheduleView],
+    rules: Option<&[jeeves_core::RuleView]>,
     jobs: &[JobListItem],
     month: &UsageTotals,
     month_label: &str,
@@ -293,6 +294,7 @@ pub fn home(
                 @for p in pending { (confirmation_card(p, true)) }
             }
             (schedules_section(schedules))
+            @if let Some(rules) = rules { (rules_section(rules)) }
             h2 { "Jobs" }
             @if jobs.is_empty() {
                 p.muted { "Nothing yet." }
@@ -307,6 +309,7 @@ pub fn home(
                                     (status_badge(&item.job.status))
                                     @if item.job.kind == "research" || item.job.kind == "watch" { " " span.badge.muted { (item.job.kind) } }
                                     @if item.job.schedule_id.is_some() { " " span.badge.muted { "scheduled" } }
+                                    @if item.job.source == jeeves_core::RULE_SOURCE { " " span.badge.muted { "rule" } }
                                 }
                                 td { a href={ "/jobs/" (item.job.id) } { (one_line(&item.job.prompt, 90)) } }
                                 td.num { (cost_label(&item.usage)) }
@@ -369,6 +372,63 @@ fn schedules_section(schedules: &[ScheduleView]) -> Markup {
                     }
                 }
             }
+        }
+    }
+}
+
+fn rules_section(rules: &[jeeves_core::RuleView]) -> Markup {
+    html! {
+        h2 id="rules" { "Home rules" }
+        @if rules.is_empty() {
+            p.muted { "None yet. Ask for one, e.g. “tell me when the printer finishes” or “if the garage door is open for 10 minutes after 10pm, let me know”." }
+        } @else {
+            table {
+                thead { tr { th { "Rule" } th { "When" } th { "Does" } th { "Last fired" } th {} } }
+                tbody {
+                    @for v in rules {
+                        @let r = &v.row;
+                        tr {
+                            td {
+                                (r.title)
+                                @if !r.enabled { " " span.badge.s-paused { "paused" } }
+                            }
+                            td { (v.describe()) }
+                            td {
+                                @match &v.action {
+                                    jeeves_core::RuleAction::Notify(m) => { "Notify: " span.muted { (one_line(m, 70)) } }
+                                    jeeves_core::RuleAction::Agent(t) => { span.badge.muted { "assistant" } " " span.muted { (one_line(t, 70)) } }
+                                }
+                            }
+                            td.muted {
+                                @if let Some(at) = &r.last_fired_at {
+                                    @match &r.last_job_id {
+                                        Some(job) => { a href={ "/jobs/" (job) } { (local_time(at)) } }
+                                        None => { (local_time(at)) }
+                                    }
+                                    @if r.fire_count > 1 { " (" (r.fire_count) "×)" }
+                                    @if let Some(m) = &r.last_message { br; (one_line(m, 60)) }
+                                } @else { "never" }
+                            }
+                            td.actions {
+                                @if r.enabled {
+                                    (rule_button(&r.id, "pause", "Pause"))
+                                } @else {
+                                    (rule_button(&r.id, "resume", "Resume"))
+                                }
+                                " " (rule_button(&r.id, "delete", "Delete"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rule_button(id: &str, action: &str, label: &str) -> Markup {
+    html! {
+        form.inline method="post" action={ "/rules/" (id) "/" (action) } {
+            button.secondary type="submit" { (label) }
         }
     }
 }

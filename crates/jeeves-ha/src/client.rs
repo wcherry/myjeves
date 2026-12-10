@@ -31,6 +31,21 @@ impl EntityState {
     pub fn friendly_name(&self) -> &str {
         self.attr_str("friendly_name").unwrap_or(&self.entity_id)
     }
+
+    /// The state as the home rules see it.
+    pub fn snapshot(self) -> jeeves_core::EntitySnapshot {
+        let last_changed = self
+            .last_changed
+            .as_deref()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&chrono::Utc));
+        jeeves_core::EntitySnapshot {
+            entity_id: self.entity_id,
+            state: self.state,
+            attributes: self.attributes,
+            last_changed,
+        }
+    }
 }
 
 /// Which config API: automations or scripts.
@@ -98,6 +113,25 @@ impl HaClient {
             404 => bail!("Home Assistant: {what}: not found (404) {detail}"),
             code => bail!("Home Assistant: {what}: HTTP {code} {detail}"),
         }
+    }
+
+    /// The WebSocket API's address (`ws://…/api/websocket`).
+    pub fn websocket_url(&self) -> String {
+        let rest = self
+            .base
+            .strip_prefix("https://")
+            .map(|r| format!("wss://{r}"))
+            .or_else(|| {
+                self.base
+                    .strip_prefix("http://")
+                    .map(|r| format!("ws://{r}"))
+            })
+            .unwrap_or_else(|| self.base.clone());
+        format!("{rest}/api/websocket")
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     fn url(&self, path: &str) -> String {

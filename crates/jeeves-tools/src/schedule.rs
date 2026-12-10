@@ -21,9 +21,10 @@ pub fn register(registry: &mut ToolRegistry, schedules: Arc<Schedules>) -> Resul
     Ok(())
 }
 
-/// Scheduled runs can't change schedules: no runaway self-scheduling.
+/// Scheduled runs (and runs a home rule started) can't change schedules:
+/// no runaway self-scheduling.
 fn refuse_in_scheduled_run(ctx: &ToolContext) -> Result<()> {
-    if ctx.source == SCHEDULE_SOURCE {
+    if ctx.source == SCHEDULE_SOURCE || ctx.source == jeeves_core::RULE_SOURCE {
         bail!("scheduled runs can't create or change schedules");
     }
     Ok(())
