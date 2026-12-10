@@ -67,19 +67,50 @@ impl NeutrinoClient {
     }
 
     async fn finish(&self, what: &str, req: reqwest::RequestBuilder) -> Result<Value> {
+        let resp = self.checked(what, req).await?;
+        let text = resp.text().await.unwrap_or_default();
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str(&text).with_context(|| format!("Neutrino: {what}: bad JSON"))
+    }
+
+    /// Downloads a file's bytes, refusing more than `max` bytes.
+    pub async fn download(&self, path: &str, max: usize) -> Result<Vec<u8>> {
+        let what = format!("GET {path}");
+        let req = self
+            .http
+            .get(format!("{}{path}", self.api))
+            .bearer_auth(&self.token);
+        let mut resp = self.checked(&what, req).await?;
+        if resp.content_length().is_some_and(|n| n > max as u64) {
+            bail!("the file is too large to read ({} KB at most)", max / 1024);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .with_context(|| format!("Neutrino: {what}"))?
+        {
+            body.extend_from_slice(&chunk);
+            if body.len() > max {
+                bail!("the file is too large to read ({} KB at most)", max / 1024);
+            }
+        }
+        Ok(body)
+    }
+
+    /// Sends a request; a non-2xx answer becomes an error the model can act on.
+    async fn checked(&self, what: &str, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let resp = req
             .send()
             .await
             .with_context(|| format!("Neutrino: {what}"))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
         if status.is_success() {
-            if text.trim().is_empty() {
-                return Ok(Value::Null);
-            }
-            return serde_json::from_str(&text)
-                .with_context(|| format!("Neutrino: {what}: bad JSON"));
+            return Ok(resp);
         }
+        let text = resp.text().await.unwrap_or_default();
         let err: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let code = err["code"].as_str().unwrap_or("");
         let message = err["message"]
@@ -94,7 +125,7 @@ impl NeutrinoClient {
             ),
             (403, "PAT_NOT_ALLOWED") => bail!("access tokens can't use {what}"),
             (404, _) => {
-                bail!("not found (or outside the access token's calendars and lists): {what}")
+                bail!("not found (or outside the access token's reach): {what}")
             }
             (429, _) => bail!("Neutrino rate limit reached; try again in a minute"),
             (code, _) => bail!("Neutrino: {what}: HTTP {code} {message}"),

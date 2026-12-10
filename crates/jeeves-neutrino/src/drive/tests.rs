@@ -179,7 +179,39 @@ async fn saves_a_file_everyone_entitled_can_open() {
                     *f.own_key.lock().unwrap() = Some(v);
                     axum::Json(json!({}))
                 },
-            ),
+            )
+            // The token's own copy; none for files nobody sealed to it.
+            .get(|State(f): State<Arc<Fake>>, Path(id): Path<String>| async move {
+                match (id.as_str(), f.own_key.lock().unwrap().clone()) {
+                    ("file-1", Some(k)) => Ok(axum::Json(json!({"fileId": id, "userId": "pat:t1",
+                        "encryptedFileKey": k["encryptedFileKey"], "keyVersion": 1}))),
+                    _ => Err(axum::http::StatusCode::NOT_FOUND),
+                }
+            }),
+        )
+        .route(
+            "/api/v1/drive/files/{id}/metadata",
+            get(|Path(id): Path<String>| async move {
+                let name = if id == "file-1" { "2026-12-10 Kyoto.md" } else { "Old notes.md" };
+                axum::Json(json!({"id": id, "name": name, "mimeType": "text/markdown",
+                    "sizeBytes": 70, "encryptedMetadata": "x"}))
+            }),
+        )
+        .route(
+            "/api/v1/drive/files/{id}",
+            get(|State(f): State<Arc<Fake>>| async move {
+                f.upload.lock().unwrap().clone().unwrap().1
+            }),
+        )
+        .route(
+            "/api/v1/drive/folders/{id}",
+            get(|Path(id): Path<String>| async move {
+                assert_eq!(id, "reports");
+                axum::Json(json!({"folder": null,
+                    "folders": [{"id": "sub", "name": "Trips", "updatedAt": "2026-12-09T10:00:00"}],
+                    "files": [{"id": "file-1", "name": "2026-12-10 Kyoto.md", "mimeType": "text/markdown",
+                               "sizeBytes": 70, "updatedAt": "2026-12-10T08:00:00"}]}))
+            }),
         )
         .route(
             "/api/v1/drive/files/{id}/key/share",
@@ -248,4 +280,32 @@ async fn saves_a_file_everyone_entitled_can_open() {
         .unwrap(),
         dek
     );
+
+    // Jeeves reads it back with its own key copy.
+    let drive = Drive::new(&client, &access);
+    let listed = drive.list(None, 50).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(
+        (listed[0].kind.as_str(), listed[0].name.as_str()),
+        ("folder", "Trips")
+    );
+    assert_eq!(listed[1].id, "file-1");
+    let read = drive.read("file-1").await.unwrap();
+    assert_eq!(read.content, report.as_bytes());
+    assert_eq!(read.mime_type, "text/markdown");
+    // A file nobody sealed to the token says how to fix it.
+    let err = format!("{:#}", drive.read("file-2").await.unwrap_err());
+    assert!(
+        err.contains("no key for \"Old notes.md\"") && err.contains("shield"),
+        "{err}"
+    );
+}
+
+#[test]
+fn text_types() {
+    assert!(is_text("text/markdown", "a.md"));
+    assert!(is_text("application/json", "a"));
+    assert!(is_text("application/octet-stream", "notes.TXT"));
+    assert!(!is_text("image/png", "photo.png"));
+    assert!(!is_text("application/pdf", "doc.pdf"));
 }

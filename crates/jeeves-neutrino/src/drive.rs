@@ -14,6 +14,11 @@
 //!   links, other agents) with `POST /files/{id}/key/share`.
 //!
 //! The owner can always open what Jeeves wrote; Jeeves can open it with its agent key.
+//!
+//! Reading: names, types and sizes are plain on the server (`GET /folders/{id}`). Content needs
+//! the file key Neutrino keeps for the token (`GET /files/{id}/key`, filed under `pat:{id}`):
+//! Neutrino's apps seal new files in the folder to it, and the owner's Settings page catches up
+//! older ones.
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -24,8 +29,8 @@ use jeeves_core::DriveAccess;
 use rand_core::{OsRng, RngCore};
 use reqwest::Method;
 use reqwest::multipart::{Form, Part};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::client::{NeutrinoClient, id_segment};
 
@@ -244,6 +249,53 @@ pub fn file_name(title: &str, extension: &str) -> String {
     }
 }
 
+/// Most bytes Jeeves downloads to read one file.
+pub const MAX_READ_BYTES: usize = 2 << 20;
+
+/// One entry of a folder listing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    /// "folder" or the file's MIME type.
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<i64>,
+    pub updated_at: String,
+}
+
+/// A file Jeeves read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadFile {
+    pub name: String,
+    pub mime_type: String,
+    pub content: Vec<u8>,
+}
+
+/// Whether bytes of this type are worth handing to the model as text.
+pub fn is_text(mime_type: &str, name: &str) -> bool {
+    let mime = mime_type.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase();
+    mime.starts_with("text/")
+        || ["json", "xml", "yaml", "toml", "csv", "javascript", "x-sh"]
+            .iter()
+            .any(|t| mime.contains(t))
+        || [
+            ".md",
+            ".markdown",
+            ".txt",
+            ".csv",
+            ".json",
+            ".yaml",
+            ".yml",
+            ".toml",
+            ".log",
+        ]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
 /// Writes into the user's Drive folder with the token's agent key.
 pub struct Drive<'a> {
     client: &'a NeutrinoClient,
@@ -276,6 +328,99 @@ impl<'a> Drive<'a> {
             bail!("Neutrino didn't name the folder's owner, so a file couldn't be opened");
         }
         Ok(())
+    }
+
+    /// The folder's subfolders and files, newest first; `folder` defaults to Jeeves's folder.
+    pub async fn list(&self, folder: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
+        let folder = id_segment(folder.unwrap_or(&self.access.folder_id))?;
+        let v = self
+            .client
+            .get(
+                &format!("/drive/folders/{folder}"),
+                &[
+                    ("limit", limit.to_string()),
+                    ("orderBy", "updatedAt".into()),
+                    ("direction", "desc".into()),
+                ],
+            )
+            .await
+            .context("listing the Neutrino folder")?;
+        let text = |e: &Value, k: &str| e[k].as_str().unwrap_or_default().to_string();
+        let mut out: Vec<Entry> = v["folders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| Entry {
+                id: text(f, "id"),
+                name: text(f, "name"),
+                kind: "folder".into(),
+                size_bytes: None,
+                updated_at: text(f, "updatedAt"),
+            })
+            .collect();
+        out.extend(v["files"].as_array().into_iter().flatten().map(|f| Entry {
+            id: text(f, "id"),
+            name: text(f, "name"),
+            kind: text(f, "mimeType"),
+            size_bytes: f["sizeBytes"].as_i64(),
+            updated_at: text(f, "updatedAt"),
+        }));
+        Ok(out)
+    }
+
+    /// Downloads and decrypts a file with the token's copy of its key.
+    pub async fn read(&self, file_id: &str) -> Result<ReadFile> {
+        let id = id_segment(file_id)?;
+        let info = self
+            .client
+            .get(&format!("/drive/files/{id}/metadata"), &[])
+            .await?;
+        let name = info["name"].as_str().unwrap_or("file").to_string();
+        let mime_type = info["mimeType"]
+            .as_str()
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        if info["sizeBytes"].as_i64().unwrap_or(0) > MAX_READ_BYTES as i64 {
+            bail!(
+                "{name} is too large to read ({} MB at most)",
+                MAX_READ_BYTES >> 20
+            );
+        }
+        let encrypted = info["encryptedMetadata"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty());
+        let key = if encrypted {
+            let k = self
+                .client
+                .get(&format!("/drive/files/{id}/key"), &[])
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "Jeeves has no key for \"{name}\" yet. In Neutrino → Settings → Security → \
+                         Access tokens, use the shield button on Jeeves's token to share existing \
+                         files with it"
+                    )
+                })?;
+            let sealed = k["encryptedFileKey"]
+                .as_str()
+                .context("Neutrino's key answer has no encryptedFileKey")?;
+            Some(open_sealed(sealed, &self.access.secret_key)?)
+        } else {
+            None
+        };
+        let body = self
+            .client
+            .download(&format!("/drive/files/{id}"), MAX_READ_BYTES + 64 * 1024)
+            .await?;
+        let content = match key {
+            Some(dek) => decrypt(&body, &dek).with_context(|| format!("decrypting {name}"))?,
+            None => body,
+        };
+        Ok(ReadFile {
+            name,
+            mime_type,
+            content,
+        })
     }
 
     /// Encrypts and uploads a file; returns its id and name.
@@ -356,7 +501,7 @@ impl<'a> Drive<'a> {
     }
 }
 
-/// Opens a NEB1 or v0 body (tests check what Jeeves writes; a reader for later).
+/// Opens a NEB1 (`alg 0x01`) or v0 body.
 pub fn decrypt(data: &[u8], dek: &[u8; KEY_BYTES]) -> Result<Vec<u8>> {
     use crypto_secretstream::{Header, PullStream};
     let fail = || anyhow::anyhow!("the file could not be decrypted");

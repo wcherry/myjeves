@@ -162,7 +162,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | 5 ✅ | Neutrino calendar and tasks over CalDAV, reminders, plan jobs (Hold'em plan) | neutrino#361 phases 1–2 |
 | 6 ✅ | Voice: Siri Shortcut (`/api/ask`) + HA Assist fallthrough | Tailscale |
 | 7 (app ✅) | Mobile app: push, confirmations on the go ✅; then watchers (Gladwell) and coach check-ins, which depend on push | — |
-| 8 | MCP server ✅, Neutrino Drive (reports into a folder) | neutrino#361 phase 3 |
+| 8 ✅ | MCP server ✅, Neutrino Drive (reports into a folder, reading it back) ✅ | neutrino#361 phase 3 |
 | Later | Mac agent (local model, macOS apps), email ✅ (read-only questions), event-driven HA rules ✅, Matrix as an optional channel | — |
 
 ### Phase 1 notes (as built)
@@ -281,6 +281,7 @@ One chat or voice request goes through the router and then the agent loop with t
 
 - A Neutrino token's "created" panel offers a connection string: `ntpc1_` + base64url JSON `{v:1, api, token, keySubject?, publicKey?, secretKey?, folders:[{id, permissions}]}`. Settings accepts it in the token field and stores the folder with `drive:write` and the agent key in the encrypted `NeutrinoCreds.drive`. A plain `ntp_` token still works for calendar and tasks.
 - `jeeves-neutrino::drive` writes as Neutrino's clients do: a fresh file key, content as NEB1 alg 0x01 (1 MiB secretstream chunks, the header prefix as associated data), metadata as v0 secretstream, the key sealed to the folder owner in the upload, to the agent key with `PUT /files/{id}/key`, and to links and other agents from `key-recipients` with `/key/share`. Pure Rust (crypto_box, crypto_secretstream), checked against Neutrino's libsodium vectors.
+- Reading: `neutrino_drive_list` (folder contents; names are plain on the server) and `neutrino_drive_read` (text files only, 2 MB download and 60k characters at most). The content key is the token's own copy from `GET /files/{id}/key`; a missing copy tells the user to use the shield action in Neutrino. Both are `reads_private_data`, so research jobs and watchers don't get them, and the router sends questions about saved documents to interactive.
 - A notifier (`jeeves/src/reports.rs`) saves each completed research job's report as `<date> <title>.md` and records the result in the job's audit. `neutrino_save_document` saves on request (reversible write; only registered when Drive is set up).
 
 ## 10. Open questions
