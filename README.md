@@ -58,7 +58,7 @@ The same is available from the CLI: `jeeves users list | invite <name> [--ha] | 
 
 **Upgrading from the single-user version:** the existing jobs, schedules and tokens become the user `owner`, which has no password yet. Run `jeeves users rename owner <you>`, then `jeeves users reset <you>` for a link to set your password. `jeeves users import-env <you>` moves the Neutrino token from `.env` and the `[[email.accounts]]` from `jeeves.toml` into your encrypted settings; after that you can delete them. In Docker, run these as `docker compose exec jeeves jeeves users ...`.
 
-The dashboard: ask box, jobs (running jobs refresh by themselves), each job's answer, cost and tool calls, Allow / Decline for actions that need confirmation, this month's usage, and the audit log.
+The dashboard works like a chat app. **Home** lists your conversations on the left, each with links to the Neutrino Drive files it created, and has a big box for a new question. Asking opens a chat page: questions and answers flow down, actions that need your OK show Allow / Decline right there, running answers refresh by themselves, and the box at the bottom follows up in the same conversation (Jeeves remembers it). **New chat** starts afresh; **Jeeves** goes back to the list. Check-ins, home rules, the iPhone chat and voice requests appear as conversations too. **Activity** has the jobs table, schedules, home rules and this month's usage; each job's page shows its cost and tool calls; **Audit** has the full log.
 
 ### Home Assistant
 
@@ -68,7 +68,7 @@ Add `JEEVES_HA_URL` and `JEEVES_HA_TOKEN` to `.env` (token: HA profile → Secur
 
 - Most rules just send a notification: no model call, free.
 - Ask for judgment ("when the print finishes, check the camera and tell me if it failed") and the rule starts the assistant instead. Each firing costs a model run, at most 20 a day per person (`[rules] max_agent_runs_per_day`); locks and the like still wait for your OK.
-- Rules show under **Home rules** on the dashboard (pause, resume, delete), or ask "what home rules do I have?". Only people with Home Assistant access can make them. A rule doesn't fire for what is already true when it's made; Jeeves tells you if that's the case.
+- Rules show under **Home rules** on the dashboard's **Activity** page (pause, resume, delete), or ask "what home rules do I have?". Only people with Home Assistant access can make them. A rule doesn't fire for what is already true when it's made; Jeeves tells you if that's the case.
 - Device-to-device reactions with no message (motion turns a light on) still belong in an HA automation, which runs even when Jeeves is down.
 
 Check the connection without the model: `cargo run -p jeeves-ha --example ha_probe`.
@@ -125,7 +125,7 @@ Microsoft needs an app registration (free; one for the whole server):
 
 ### Schedules
 
-Ask for recurring or one-off work: "every weekday at 7, summarise the printer and the weather", "every Sunday evening, research new 3D printing filament releases", "tomorrow at 9, check whether the print finished". Each run is a job on the dashboard, where the **Schedules** section shows the next run and the last result and has Pause, Resume, Run now and Delete. Timing: cron, every N minutes, once, or daily at sunrise/sunset plus an offset (needs Home Assistant). Research schedules can search the web but can't act; task schedules can use Home Assistant but shouldn't read web pages. Light timing ("lights on 30 minutes before sunrise") still goes to Home Assistant automations.
+Ask for recurring or one-off work: "every weekday at 7, summarise the printer and the weather", "every Sunday evening, research new 3D printing filament releases", "tomorrow at 9, check whether the print finished". Each run is a job on the dashboard, where the **Schedules** section (under **Activity**) shows the next run and the last result and has Pause, Resume, Run now and Delete. Timing: cron, every N minutes, once, or daily at sunrise/sunset plus an offset (needs Home Assistant). Research schedules can search the web but can't act; task schedules can use Home Assistant but shouldn't read web pages. Light timing ("lights on 30 minutes before sunrise") still goes to Home Assistant automations.
 
 **Watchers:** "tell me when Malcolm Gladwell has a new book or is speaking near me". A watcher checks the web on a schedule: weekly unless you ask for another frequency, and at most daily, because each check is a web search on the research model (roughly 5–20¢). Jeeves remembers what it has already told you, so you get a notification only about new items; a check that finds nothing new is silent. "Near me" is the home location on your **Settings** page (or `[tools.location]` for the household). Ask "what are you watching for me?" to list watchers, or manage them under Schedules.
 
@@ -145,7 +145,7 @@ curl -s http://<server>:8080/api/ask -H "Authorization: Bearer $TOKEN" \
 # {"job_id": "...", "kind": "interactive", "status": "completed", "text": "It's 9:52 AM ..."}
 ```
 
-Quick questions wait for the answer (up to `web.api_wait_secs`); research returns at once with `"status": "running"`, and `GET /api/jobs/<id>` has the result later. Optional `"conversation": "siri"` keeps a separate history. `GET /api/jobs?limit=30&conversation=siri&full=true` lists recent jobs (answers are previews unless `full`).
+Quick questions wait for the answer (up to `web.api_wait_secs`); research returns at once with `"status": "running"`, and `GET /api/jobs/<id>` has the result later. Optional `"conversation": "siri"` keeps a separate history; `"reply_to": "<job id>"` continues that job's exchange instead. `GET /api/jobs?limit=30&conversation=siri&full=true` lists recent jobs (answers are previews unless `full`).
 
 If Jeeves needs your OK, the answer is `"status": "needs_confirmation"` with `"text": "I need your OK to … Allow it?"` and a `confirmation` object. Answer with `POST /api/confirmations/<id>` `{"allow": true}` (or `false`); that returns the job's next step in the same shape. `GET /api/confirmations` lists what's waiting. Unanswered confirmations are declined after `chat.confirm_timeout_secs`.
 

@@ -47,6 +47,48 @@ label { display:block; margin:.6rem 0 .2rem; font-size:.92rem; }
 .providers form.provider { display:none; margin-top:.6rem; }
 .providers:has(option[value="gmail"]:checked) .p-gmail, .providers:has(option[value="outlook"]:checked) .p-outlook, .providers:has(option[value="yahoo"]:checked) .p-yahoo, .providers:has(option[value="proton"]:checked) .p-proton, .providers:has(option[value="other"]:checked) .p-other { display:block; }
 code.big { font-size:1.15rem; letter-spacing:.08em; }
+header .newchat { border:1px solid var(--accent); color:var(--accent); padding:.2rem .85rem; border-radius:999px; text-decoration:none; font-weight:600; }
+header .newchat:hover { background:var(--accent); color:#fff; }
+/* Conversations: a list on the left, the chat or the ask box in the middle. */
+main.wide { max-width:none; padding:0; }
+.split { display:grid; grid-template-columns:18rem minmax(0,1fr); min-height:calc(100vh - 3.3rem); }
+.split > section { width:100%; max-width:50rem; margin:0 auto; padding:1.25rem 1.5rem; }
+.sidebar { position:sticky; top:0; height:calc(100vh - 3.3rem); overflow:auto; padding:1rem .6rem 1rem .9rem; border-right:1px solid var(--line); background:var(--card); }
+.sidebar h2 { margin:.25rem .6rem .6rem; font-size:.75rem; font-weight:600; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+.conv { display:block; padding:.45rem .6rem; border-radius:8px; color:var(--fg); text-decoration:none; line-height:1.35; }
+.conv:hover, .conv.current { background:var(--bg); }
+.conv.current { font-weight:600; }
+.conv small { display:block; font-weight:400; color:var(--muted); font-size:.76rem; }
+.conv .dot { display:inline-block; width:.5rem; height:.5rem; border-radius:50%; background:var(--accent); margin-right:.35rem; vertical-align:middle; }
+.files { list-style:none; margin:0 0 .35rem; padding:0 0 0 .9rem; font-size:.82rem; }
+.files li { margin:.1rem 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.files li::before { content:"📄 "; }
+.hero { max-width:44rem; margin:12vh auto 0; }
+.hero h1 { font-size:2rem; text-align:center; margin-bottom:1.25rem; }
+.hero textarea { min-height:9rem; font-size:1.1rem; padding:1rem 1.1rem; border-radius:16px; }
+.hero .row { justify-content:space-between; }
+.chat-title { font-size:1.15rem; margin:.2rem 0 1rem; }
+.thread { display:flex; flex-direction:column; gap:1rem; }
+.msg { display:flex; flex-direction:column; max-width:85%; }
+.msg.user { align-self:flex-end; align-items:flex-end; }
+.msg.user .bubble { background:var(--accent); color:#fff; border-radius:18px 18px 4px 18px; padding:.6rem .95rem; white-space:pre-wrap; word-break:break-word; }
+.msg.user details summary { cursor:pointer; }
+.msg.bot { align-self:flex-start; }
+.msg.bot .bubble { background:var(--card); border-radius:18px 18px 18px 4px; padding:.75rem 1.05rem; }
+.msg.bot .bubble > :first-child { margin-top:0; } .msg.bot .bubble > :last-child { margin-bottom:0; }
+.msg .meta { font-size:.78rem; color:var(--muted); margin:.25rem .4rem 0; }
+.msg .meta a { color:var(--muted); }
+.msg .files { padding:0; margin:.35rem .4rem 0; }
+.working { color:var(--muted); font-style:italic; }
+.composer { position:sticky; bottom:0; background:var(--bg); padding:.8rem 0 1rem; margin-top:1.25rem; border-top:1px solid var(--line); }
+.composer textarea { min-height:3.4rem; }
+@media (max-width: 760px) {
+  .split { grid-template-columns:1fr; }
+  .sidebar { position:static; height:auto; border-right:none; border-top:1px solid var(--line); order:2; }
+  .chatpage .sidebar { display:none; }
+  .msg { max-width:100%; }
+  .hero { margin-top:4vh; }
+}
 "#;
 
 /// The only script on the dashboard, allowed by its hash in the
@@ -66,6 +108,10 @@ pub enum Nav<'a> {
 }
 
 pub fn layout(title: &str, refresh: bool, nav: Nav<'_>, body: Markup) -> Markup {
+    page(title, refresh, nav, false, body)
+}
+
+fn page(title: &str, refresh: bool, nav: Nav<'_>, wide: bool, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -82,8 +128,9 @@ pub fn layout(title: &str, refresh: bool, nav: Nav<'_>, body: Markup) -> Markup 
                     @match nav {
                         Nav::Public => { a.brand href="/" { "Jeeves" } }
                         Nav::User(name) => {
-                            a.brand href="/" { "Jeeves" }
-                            a href="/" { "Jobs" }
+                            a.brand href="/" title="Your conversations" { "Jeeves" }
+                            a.newchat href="/#ask" { "New chat" }
+                            a href="/activity" { "Activity" }
                             a href="/audit" { "Audit" }
                             a href="/settings" { "Settings" }
                             a href="/tokens" { "API tokens" }
@@ -96,10 +143,23 @@ pub fn layout(title: &str, refresh: bool, nav: Nav<'_>, body: Markup) -> Markup 
                         }
                     }
                 }
-                main { (body) }
+                main.wide[wide] { (body) }
             }
         }
     }
+}
+
+/// A page with the conversation list beside the content.
+fn layout_wide(title: &str, refresh: bool, nav: Nav<'_>, class: &str, body: Markup) -> Markup {
+    page(
+        title,
+        refresh,
+        nav,
+        true,
+        html! {
+            div.split class=(class) { (body) }
+        },
+    )
 }
 
 pub fn login(error: Option<&str>) -> Markup {
@@ -195,11 +255,16 @@ pub fn set_password(username: &str, kind: &str, error: Option<&str>) -> Markup {
     )
 }
 
-fn ask_form(placeholder: &str) -> Markup {
+/// The ask box. With `reply_to`, a follow-up that continues that job's
+/// conversation; without, a new chat.
+fn ask_form(placeholder: &str, reply_to: Option<&str>) -> Markup {
     html! {
         // autocomplete=off: browsers otherwise put the last question back
         // when you return to the page (form state restoration).
         form method="post" action="/ask" autocomplete="off" {
+            @if let Some(job) = reply_to {
+                input type="hidden" name="reply_to" value=(job);
+            }
             textarea name="prompt" placeholder=(placeholder) autocomplete="off" required {}
             div.row {
                 button type="submit" { "Ask" }
@@ -277,7 +342,8 @@ pub struct JobListItem {
     pub usage: UsageTotals,
 }
 
-pub fn home(
+/// Everything at once: jobs, schedules, home rules and usage.
+pub fn activity(
     nav: Nav<'_>,
     pending: &[PendingView],
     schedules: &[ScheduleView],
@@ -288,11 +354,11 @@ pub fn home(
 ) -> Markup {
     let any_running = jobs.iter().any(|j| j.job.status == "running");
     layout(
-        "Jobs",
+        "Activity",
         any_running,
         nav,
         html! {
-            (ask_form("Ask Jeeves something…"))
+            h1 { "Activity" }
             @if !pending.is_empty() {
                 h2 { "Waiting for you" }
                 @for p in pending { (confirmation_card(p, true)) }
@@ -315,7 +381,12 @@ pub fn home(
                                     @if item.job.schedule_id.is_some() { " " span.badge.muted { "scheduled" } }
                                     @if item.job.source == jeeves_core::RULE_SOURCE { " " span.badge.muted { "rule" } }
                                 }
-                                td { a href={ "/jobs/" (item.job.id) } { (one_line(&item.job.prompt, 90)) } }
+                                td {
+                                    a href={ "/jobs/" (item.job.id) } { (one_line(&item.job.prompt, 90)) }
+                                    @if let Some(c) = &item.job.conversation {
+                                        " " a.muted href=(chat_url(c)) title="The conversation" { "💬" }
+                                    }
+                                }
                                 td.num { (cost_label(&item.usage)) }
                             }
                         }
@@ -459,6 +530,9 @@ pub fn job(
         running,
         nav,
         html! {
+            @if let Some(c) = &job.conversation {
+                p { a href=(chat_url(c)) { "← Back to the conversation" } }
+            }
             p.muted {
                 (status_badge(&job.status)) " "
                 (job.kind) " · " (job.role) " · " (local_time(&job.created_at))
@@ -501,7 +575,7 @@ pub fn job(
                 }
             } @else {
                 h2 { "Follow up" }
-                (ask_form("Ask a follow-up… (recent jobs are context)"))
+                (ask_form("Ask a follow-up… (continues this conversation)", Some(&job.id)))
             }
         },
     )
@@ -625,6 +699,199 @@ pub fn message(nav: Nav<'_>, title: &str, text: &str) -> Markup {
         false,
         nav,
         html! { h1 { (title) } p { (text) } p { (back) } },
+    )
+}
+
+// ---- conversations ----
+
+/// The chat page for a conversation (percent-encoded: API names are free text).
+pub fn chat_url(conversation: &str) -> String {
+    let mut out = String::from("/c/");
+    for b in conversation.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A file Jeeves made, linked to where it can be opened.
+pub struct FileLink {
+    pub label: String,
+    pub url: Option<String>,
+    pub job_id: String,
+}
+
+/// One entry of the conversation list.
+pub struct ConversationItem {
+    pub conversation: String,
+    pub title: String,
+    /// "Scheduled", "Home rule", "iPhone"… for conversations that aren't chats.
+    pub badge: Option<&'static str>,
+    pub last_at: String,
+    pub running: bool,
+    pub files: Vec<FileLink>,
+}
+
+fn file_links(files: &[FileLink]) -> Markup {
+    html! {
+        @if !files.is_empty() {
+            ul.files {
+                @for f in files {
+                    li {
+                        @match &f.url {
+                            Some(url) => { a href=(url) target="_blank" rel="noopener noreferrer" title="Open in Neutrino Drive" { (f.label) } }
+                            None => { (f.label) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sidebar(items: &[ConversationItem], current: Option<&str>) -> Markup {
+    html! {
+        aside.sidebar {
+            h2 { "Conversations" }
+            @if items.is_empty() {
+                p.muted { "None yet. Ask something to start one." }
+            }
+            @for c in items {
+                a.conv.current[current == Some(c.conversation.as_str())] href={ (chat_url(&c.conversation)) "#end" } {
+                    @if c.running { span.dot title="Working" {} }
+                    (one_line(&c.title, 60))
+                    small {
+                        @if let Some(b) = c.badge { (b) " · " }
+                        (local_time(&c.last_at))
+                    }
+                }
+                (file_links(&c.files))
+            }
+        }
+    }
+}
+
+/// Home: the conversations, and a big box for a new one.
+pub fn home(
+    nav: Nav<'_>,
+    display_name: &str,
+    pending: &[PendingView],
+    conversations: &[ConversationItem],
+) -> Markup {
+    let running = conversations.iter().any(|c| c.running);
+    layout_wide(
+        "Jeeves",
+        running,
+        nav,
+        "home",
+        html! {
+            (sidebar(conversations, None))
+            section {
+                @if !pending.is_empty() {
+                    h2 { "Waiting for you" }
+                    @for p in pending { (confirmation_card(p, true)) }
+                }
+                div.hero {
+                    h1 { "What can I do for you, " (display_name) "?" }
+                    form #ask method="post" action="/ask" autocomplete="off" {
+                        textarea name="prompt" placeholder="Ask Jeeves anything: a quick question, the lights, your calendar, or a report to research…" autocomplete="off" autofocus required {}
+                        div.row {
+                            span.hint { "Reports and plans run in the background. Start with " code { "research:" } " to force that." }
+                            button type="submit" { "Ask" }
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// One exchange in a chat.
+pub struct ChatMessage {
+    pub job: JobRow,
+    pub pending: Vec<PendingView>,
+    pub files: Vec<FileLink>,
+}
+
+/// A conversation as a chat: requests and answers flowing down, a follow-up
+/// box at the bottom.
+pub fn chat(
+    nav: Nav<'_>,
+    title: &str,
+    conversations: &[ConversationItem],
+    current: &str,
+    messages: &[ChatMessage],
+) -> Markup {
+    let running = messages.iter().any(|m| m.job.status == "running");
+    let last = messages.last().map(|m| m.job.id.as_str());
+    layout_wide(
+        title,
+        running,
+        nav,
+        "chatpage",
+        html! {
+            (sidebar(conversations, Some(current)))
+            section {
+                h1.chat-title { (one_line(title, 90)) }
+                div.thread {
+                    @for m in messages {
+                        @let j = &m.job;
+                        div.msg.user {
+                            @if j.schedule_id.is_some() || j.source == jeeves_core::RULE_SOURCE {
+                                div.bubble {
+                                    details {
+                                        summary { @if j.schedule_id.is_some() { "Scheduled run" } @else { "Home rule fired" } }
+                                        (j.prompt)
+                                    }
+                                }
+                            } @else {
+                                div.bubble { (j.prompt) }
+                            }
+                            div.meta { (local_time(&j.created_at)) }
+                        }
+                        div.msg.bot {
+                            div.bubble {
+                                @if let Some(result) = &j.result {
+                                    div.answer { (PreEscaped(markdown::render(result))) }
+                                } @else if j.status == "running" {
+                                    @if m.pending.is_empty() {
+                                        p.working {
+                                            @if j.kind == "research" { "Researching in the background… the report will appear here." }
+                                            @else { "Working on it…" }
+                                        }
+                                    } @else {
+                                        p.working { "Waiting for your OK:" }
+                                    }
+                                }
+                                @if let Some(error) = &j.error {
+                                    p.error { "Failed: " (one_line(error, 400)) }
+                                }
+                                @for p in &m.pending { (confirmation_card(p, false)) }
+                            }
+                            (file_links(&m.files))
+                            div.meta {
+                                @if j.kind == "research" || j.kind == "watch" { (j.kind) " · " }
+                                @if j.status != "completed" && j.status != "running" { (j.status) " · " }
+                                a href={ "/jobs/" (j.id) } { "details" }
+                            }
+                        }
+                    }
+                }
+                form #end .composer method="post" action="/ask" autocomplete="off" {
+                    @if let Some(job) = last {
+                        input type="hidden" name="reply_to" value=(job);
+                    }
+                    textarea name="prompt" placeholder="Follow up…" autocomplete="off" required {}
+                    div.row {
+                        button type="submit" { "Send" }
+                        span.hint { "Jeeves remembers this conversation. For something unrelated, start a " a href="/#ask" { "new chat" } "." }
+                    }
+                }
+            }
+        },
     )
 }
 

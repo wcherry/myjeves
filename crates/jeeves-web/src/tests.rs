@@ -24,11 +24,17 @@ const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 #[derive(Default)]
 struct ScriptedLlm {
     responses: Mutex<VecDeque<Value>>,
+    /// Every request, as JSON.
+    seen: Mutex<Vec<String>>,
 }
 
 #[async_trait]
 impl LlmBackend for ScriptedLlm {
-    async fn create(&self, _: &MessagesRequest) -> Result<MessagesResponse, LlmError> {
+    async fn create(&self, req: &MessagesRequest) -> Result<MessagesResponse, LlmError> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(serde_json::to_string(req).unwrap());
         let next = self
             .responses
             .lock()
@@ -89,6 +95,7 @@ struct App {
     router: Router,
     state: Arc<AppState>,
     unlock: Arc<Unlock>,
+    llm: Arc<ScriptedLlm>,
     /// Ann, the user most tests act as.
     user: String,
 }
@@ -115,7 +122,9 @@ fn app_with(responses: Vec<Value>, config: Config) -> App {
     let config = Arc::new(config);
     let llm = Arc::new(ScriptedLlm {
         responses: Mutex::new(responses.into()),
+        ..Default::default()
     });
+    let scripted = llm.clone();
     let store = Arc::new(Store::open_in_memory().unwrap());
     let unlock = Arc::new(Unlock(AtomicUsize::new(0)));
     let mut tools = ToolRegistry::new();
@@ -166,6 +175,7 @@ fn app_with(responses: Vec<Value>, config: Config) -> App {
         router: super::router(state.clone()),
         state,
         unlock,
+        llm: scripted,
         user,
     }
 }
@@ -193,6 +203,25 @@ impl App {
             .await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "login as {username}");
         cookie_of(&resp)
+    }
+
+    /// The job Ann's ask started: its redirect goes to the chat, where it is
+    /// the newest.
+    fn asked_job(&self, resp: &axum::response::Response) -> String {
+        let url = location(resp);
+        let conversation = url
+            .strip_prefix("/c/")
+            .and_then(|c| c.strip_suffix("#end"))
+            .unwrap_or_else(|| panic!("not a chat: {url}"))
+            .replace("%3A", ":");
+        self.state
+            .store
+            .recent_conversation_jobs(&self.user, &conversation, 1)
+            .unwrap()
+            .first()
+            .unwrap_or_else(|| panic!("no job in {conversation}"))
+            .id
+            .clone()
     }
 
     async fn wait_for_job(&self, id: &str) -> jeeves_core::store::JobRow {
@@ -338,7 +367,7 @@ async fn login_logout_and_headers() {
         .unwrap();
     assert!(csp.contains("default-src 'none'"));
     assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-    assert!(text(resp).await.contains("Ask Jeeves something"));
+    assert!(text(resp).await.contains("Ask Jeeves anything"));
 
     let resp = app
         .send(form(Method::POST, "/logout", Some(&cookie), ""))
@@ -386,15 +415,22 @@ async fn ask_runs_a_job_and_shows_safe_markdown() {
         ))
         .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let job_url = location(&resp);
-    let job_id = job_url.strip_prefix("/jobs/").unwrap();
+    let chat = location(&resp);
+    let job_id = &app.asked_job(&resp);
+    let job_url = format!("/jobs/{job_id}");
 
     let job = app.wait_for_job(job_id).await;
     assert_eq!(
         (job.status.as_str(), job.source.as_str()),
         ("completed", "web")
     );
-    assert_eq!(job.conversation.as_deref(), Some("web"));
+    assert!(job.conversation.as_deref().unwrap().starts_with("chat:"));
+    let page = text(
+        app.send(get_req(chat.trim_end_matches("#end"), Some(&cookie)))
+            .await,
+    )
+    .await;
+    assert!(page.contains("<strong>Valletta</strong>") && page.contains("Capital of Malta?"));
 
     let page = text(app.send(get_req(&job_url, Some(&cookie))).await).await;
     assert!(page.contains("<strong>Valletta</strong>"));
@@ -406,8 +442,9 @@ async fn ask_runs_a_job_and_shows_safe_markdown() {
         "finished jobs don't refresh"
     );
 
+    // Home lists the conversation.
     let home = text(app.send(get_req("/", Some(&cookie))).await).await;
-    assert!(home.contains(&job_url));
+    assert!(home.contains(chat.trim_end_matches("#end")) && home.contains("Capital of Malta?"));
 }
 
 #[tokio::test]
@@ -426,10 +463,16 @@ async fn confirmations_are_answered_on_the_page() {
             "prompt=unlock+the+front+door",
         ))
         .await;
-    let job_url = location(&resp);
+    let chat = location(&resp);
+    let job_id = app.asked_job(&resp);
     let id = app.wait_for_confirmation().await;
 
-    let page = text(app.send(get_req(&job_url, Some(&cookie))).await).await;
+    // The chat asks for the OK inline, and refreshes while the job runs.
+    let page = text(
+        app.send(get_req(chat.trim_end_matches("#end"), Some(&cookie)))
+            .await,
+    )
+    .await;
     assert!(page.contains(&format!("action=\"/confirm/{id}\"")));
     assert!(
         page.contains("http-equiv=\"refresh\""),
@@ -446,10 +489,8 @@ async fn confirmations_are_answered_on_the_page() {
             "decision=allow",
         ))
         .await;
-    assert_eq!(location(&resp), job_url);
-    let job = app
-        .wait_for_job(job_url.strip_prefix("/jobs/").unwrap())
-        .await;
+    assert_eq!(location(&resp), chat, "back to the chat");
+    let job = app.wait_for_job(&job_id).await;
     assert_eq!(job.result.as_deref(), Some("The front door is unlocked."));
     assert_eq!(app.unlock.0.load(Ordering::SeqCst), 1);
 
@@ -527,7 +568,7 @@ async fn api_ask_interactive_and_research() {
 async fn schedules_are_listed_and_managed() {
     let app = app(vec![answer("Printer idle.")]);
     let cookie = app.login().await;
-    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&cookie))).await).await;
     assert!(page.contains("None yet."), "empty state");
 
     let schedules = app.state.scheduler.as_ref().unwrap().schedules().clone();
@@ -549,7 +590,7 @@ async fn schedules_are_listed_and_managed() {
         .unwrap()
         .row
         .id;
-    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&cookie))).await).await;
     assert!(page.contains("Morning &lt;digest&gt;"), "escaped title");
     assert!(page.contains("(cron 0 7 * * *)"));
     assert!(page.contains(&format!("/schedules/{id}/pause")));
@@ -564,7 +605,7 @@ async fn schedules_are_listed_and_managed() {
         .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert!(!schedules.get(&app.user, &id).unwrap().unwrap().row.enabled);
-    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&cookie))).await).await;
     assert!(page.contains("paused") && page.contains(&format!("/schedules/{id}/resume")));
 
     // Run now: a job linked to the schedule, shown on its page.
@@ -905,10 +946,10 @@ async fn ask_boxes_are_not_restored_by_the_browser() {
     let cookie = app.login().await;
     let page = text(app.send(get_req("/", Some(&cookie))).await).await;
     assert!(
-        page.contains(r#"<form method="post" action="/ask" autocomplete="off">"#),
+        page.contains(r#"<form id="ask" method="post" action="/ask" autocomplete="off">"#),
         "{page}"
     );
-    assert!(page.contains(r#"autocomplete="off" required></textarea>"#));
+    assert!(page.contains(r#"autocomplete="off" autofocus required></textarea>"#));
     // The back-forward cache restores typed text anyway: one hash-pinned
     // script clears it, and the policy allows nothing else.
     assert!(page.contains(views::CLEAR_ASK_SCRIPT));
@@ -965,15 +1006,19 @@ async fn users_only_see_their_own_things() {
             "prompt=unlock+the+door",
         ))
         .await;
-    let job_url = location(&resp);
-    let job_id = job_url.strip_prefix("/jobs/").unwrap().to_string();
+    let chat = location(&resp).trim_end_matches("#end").to_string();
+    let job_id = app.asked_job(&resp);
+    let job_url = format!("/jobs/{job_id}");
     let confirmation = app.wait_for_confirmation().await;
 
     // Bob sees none of it, on pages or the API.
-    assert_eq!(
-        app.send(get_req(&job_url, Some(&bob))).await.status(),
-        StatusCode::NOT_FOUND
-    );
+    for url in [&job_url, &chat] {
+        assert_eq!(
+            app.send(get_req(url, Some(&bob))).await.status(),
+            StatusCode::NOT_FOUND,
+            "{url}"
+        );
+    }
     let home = text(app.send(get_req("/", Some(&bob))).await).await;
     assert!(!home.contains(&job_id) && !home.contains("Waiting for you"));
     let audit = text(app.send(get_req("/audit", Some(&bob))).await).await;
@@ -1064,14 +1109,14 @@ async fn users_only_see_their_own_things() {
 async fn home_rules_are_listed_and_managed_by_their_owner() {
     let app = app(vec![]);
     let cookie = app.login().await;
-    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&cookie))).await).await;
     assert!(
         !page.contains("Home rules"),
         "only with Home Assistant access"
     );
 
     app.state.store.set_ha_allowed(&app.user, true).unwrap();
-    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&cookie))).await).await;
     assert!(page.contains("Home rules") && page.contains("tell me when the printer finishes"));
 
     let rules = app.state.rules.clone().unwrap();
@@ -1093,7 +1138,7 @@ async fn home_rules_are_listed_and_managed_by_their_owner() {
         .unwrap()
         .row
         .id;
-    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&cookie))).await).await;
     assert!(page.contains("Garage &lt;left&gt; open"), "escaped title");
     assert!(page.contains("cover.garage_door is open for 10 min, between 22:00 and 06:00"));
     assert!(page.contains("{name} is still open") && page.contains("never"));
@@ -1124,7 +1169,7 @@ async fn home_rules_are_listed_and_managed_by_their_owner() {
         .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert!(!rules.get(&app.user, &id).unwrap().unwrap().row.enabled);
-    let page = text(app.send(get_req("/", Some(&cookie))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&cookie))).await).await;
     assert!(page.contains(&format!("/rules/{id}/resume")));
 
     let resp = app
@@ -1161,7 +1206,7 @@ async fn schedules_belong_to_their_owner() {
         .unwrap()
         .row
         .id;
-    let page = text(app.send(get_req("/", Some(&bob))).await).await;
+    let page = text(app.send(get_req("/activity", Some(&bob))).await).await;
     assert!(!page.contains("Ann's digest"));
     for action in ["pause", "run", "delete"] {
         let resp = app
@@ -1587,7 +1632,8 @@ async fn scheduled_runs_can_be_replied_to() {
             &format!("prompt=done%2C+too+easy&reply_to={run}"),
         ))
         .await;
-    let reply = location(&resp).trim_start_matches("/jobs/").to_string();
+    assert_eq!(location(&resp), format!("/c/schedule:{id}#end"));
+    let reply = app.asked_job(&resp);
     let job = app.wait_for_job(&reply).await;
     assert_eq!(job.conversation, Some(format!("schedule:{id}")));
     assert_eq!(job.result.as_deref(), Some("Nice. Tomorrow gets harder."));
@@ -2116,4 +2162,167 @@ async fn outlook_signs_in_with_a_code_and_proton_uses_the_bridge() {
         ("outlook.office365.com", "")
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- follow-ups ----
+
+#[tokio::test]
+async fn a_follow_up_continues_its_own_exchange_not_the_latest_one() {
+    let app = app(vec![
+        route("interactive"),
+        answer("Comedy this month: three shows."),
+        route("interactive"),
+        answer("Flights to Las Vegas: from $89."),
+        route("interactive"),
+        answer("Watching for new comedy shows."),
+        route("interactive"),
+        answer("Weekly it is."),
+    ]);
+    let ann = app.login().await;
+    let ask = |prompt: &str, reply_to: Option<&str>| {
+        let body = match reply_to {
+            Some(r) => format!("prompt={prompt}&reply_to={r}"),
+            None => format!("prompt={prompt}"),
+        };
+        form(Method::POST, "/ask", Some(&ann), &body)
+    };
+    let comedy = app.asked_job(&app.send(ask("upcoming+comedy+shows", None)).await);
+    app.wait_for_job(&comedy).await;
+    let vegas = app.asked_job(&app.send(ask("flights+to+Las+Vegas", None)).await);
+    app.wait_for_job(&vegas).await;
+    // The ask box starts afresh: the Vegas question didn't see the comedy one.
+    let seen = app.llm.seen.lock().unwrap().clone();
+    assert!(!seen.last().unwrap().contains("Comedy this month"));
+    // The answer's Follow up box continues that job.
+    let page = text(
+        app.send(get_req(&format!("/jobs/{comedy}"), Some(&ann)))
+            .await,
+    )
+    .await;
+    assert!(
+        page.contains(&format!(r#"name="reply_to" value="{comedy}""#)),
+        "follow-up box"
+    );
+
+    // Replying to the older comedy answer.
+    let reply = app.asked_job(&app.send(ask("add+a+watch+for+these", Some(&comedy))).await);
+    let job = app.wait_for_job(&reply).await;
+    let comedy_chat = app.state.store.job(&comedy).unwrap().unwrap().conversation;
+    assert_eq!(
+        job.conversation, comedy_chat,
+        "the follow-up joins its chat"
+    );
+    let seen = app.llm.seen.lock().unwrap().clone();
+    let request = seen.last().unwrap();
+    assert!(
+        request.contains("Comedy this month"),
+        "the exchange replied to"
+    );
+    assert!(
+        !request.contains("Las Vegas"),
+        "not the latest chat: {request}"
+    );
+
+    // Replying again stays in the thread and sees both turns.
+    let again = app.asked_job(&app.send(ask("weekly", Some(&reply))).await);
+    let job = app.wait_for_job(&again).await;
+    assert_eq!(job.conversation, comedy_chat);
+    let seen = app.llm.seen.lock().unwrap().clone();
+    let request = seen.last().unwrap();
+    assert!(
+        request.contains("Comedy this month") && request.contains("Watching for new comedy shows")
+    );
+    assert!(!request.contains("Las Vegas"));
+}
+
+// ---- conversations ----
+
+#[tokio::test]
+async fn home_lists_conversations_with_their_files_and_chats_read_like_a_chat() {
+    let app = app(vec![
+        route("interactive"),
+        answer("Three comedy shows this month."),
+        route("interactive"),
+        answer("Saved."),
+    ]);
+    let ann = app.login().await;
+    let home = text(app.send(get_req("/", Some(&ann))).await).await;
+    assert!(home.contains("None yet. Ask something to start one."));
+    assert!(home.contains(r#"href="/#ask""#) && home.contains("New chat"));
+    assert!(home.contains(r#"<a class="brand" href="/""#));
+
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/ask",
+            Some(&ann),
+            "prompt=comedy+shows",
+        ))
+        .await;
+    let chat = location(&resp).trim_end_matches("#end").to_string();
+    let first = app.asked_job(&resp);
+    app.wait_for_job(&first).await;
+    let resp = app
+        .send(form(
+            Method::POST,
+            "/ask",
+            Some(&ann),
+            &format!("prompt=save+that&reply_to={first}"),
+        ))
+        .await;
+    assert_eq!(
+        location(&resp),
+        format!("{chat}#end"),
+        "the follow-up stays in the chat"
+    );
+    let second = app.asked_job(&resp);
+    app.wait_for_job(&second).await;
+    // A Drive file the follow-up saved, with Neutrino set up for links.
+    app.state
+        .store
+        .record_created_named(
+            &app.user,
+            "neutrino",
+            "drive_file",
+            "file-9",
+            Some(&second),
+            "2026-12-10 Comedy.md",
+        )
+        .unwrap();
+    app.state
+        .secrets
+        .update(&app.user, |s| {
+            s.neutrino = Some(jeeves_core::NeutrinoCreds {
+                url: "https://n.example".into(),
+                token: "ntp_x".into(),
+                drive: Some(jeeves_core::DriveAccess {
+                    folder_id: "fold".into(),
+                    key_subject: "pat:1".into(),
+                    public_key: String::new(),
+                    secret_key: String::new(),
+                }),
+            })
+        })
+        .unwrap();
+
+    // Home: one conversation, titled by its first request, with the file.
+    let home = text(app.send(get_req("/", Some(&ann))).await).await;
+    assert_eq!(home.matches(r#"class="conv""#).count(), 1, "grouped");
+    assert!(home.contains(&chat) && home.contains("comedy shows"));
+    assert!(home.contains(r#"href="https://n.example/drive?folder=fold&amp;preview=file-9""#));
+    assert!(home.contains("2026-12-10 Comedy.md"));
+
+    // The chat: both exchanges in order, the file under its answer, and a
+    // follow-up box that continues it.
+    let page = text(app.send(get_req(&chat, Some(&ann))).await).await;
+    let a = page.find("Three comedy shows this month.").unwrap();
+    let b = page.find("save that").unwrap();
+    assert!(a < b, "oldest first");
+    assert!(page.contains("2026-12-10 Comedy.md"));
+    assert!(page.contains(&format!(r#"name="reply_to" value="{second}""#)));
+    assert!(page.contains(r#"class="conv current""#));
+    assert_eq!(
+        app.send(get_req("/c/chat:nope", Some(&ann))).await.status(),
+        StatusCode::NOT_FOUND
+    );
 }

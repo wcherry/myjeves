@@ -47,10 +47,9 @@ use serde_json::json;
 
 use crate::auth::{ApiCaller, CurrentUser, RateLimiter, require_auth};
 use crate::confirm::{WebConfirmations, WebConfirmer};
-use crate::views::{JobListItem, Nav};
+use crate::views::{JobListItem, Nav, chat_url};
 
 /// Conversation ids: the dashboard and the API keep separate histories.
-const WEB_CONVERSATION: &str = "web";
 const API_CONVERSATION: &str = "api";
 const JOB_LIST_LIMIT: usize = 30;
 const FAILED_LOGIN_DELAY: Duration = Duration::from_secs(1);
@@ -123,6 +122,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/me", get(api_me))
         .route("/mcp", get(mcp::no_stream).post(mcp::handle))
         .route("/", get(home))
+        .route("/activity", get(activity_page))
+        .route("/c/{conversation}", get(chat_page))
         .route("/ask", post(ask_form))
         .route("/jobs/{id}", get(job_page))
         .route("/confirm/{id}", post(confirm))
@@ -504,7 +505,193 @@ async fn redeem_invite(
 
 // ---- pages ----
 
+/// Conversations shown in the list.
+const CONVERSATION_LIST_LIMIT: usize = 40;
+/// Most exchanges shown on a chat page (the newest).
+const CHAT_PAGE_LIMIT: usize = 100;
+
+/// Where a user's Drive files open in Neutrino, if Drive is set up.
+fn drive_link(state: &AppState, user_id: &str) -> Option<(String, String)> {
+    let n = state.secrets.load(user_id).ok()?.neutrino?;
+    let folder = n.drive?.folder_id;
+    Some((n.url.trim_end_matches('/').to_string(), folder))
+}
+
+fn file_link(
+    drive: &Option<(String, String)>,
+    f: jeeves_core::store::CreatedFile,
+) -> views::FileLink {
+    let url = drive.as_ref().map(|(url, folder)| {
+        format!(
+            "{url}/drive?folder={}&preview={}",
+            url_component(folder),
+            url_component(&f.id)
+        )
+    });
+    views::FileLink {
+        label: f.label,
+        url,
+        job_id: f.job_id,
+    }
+}
+
+fn url_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// What a conversation is called in the list: a chat by its first request,
+/// others by where they come from.
+fn conversation_label(
+    state: &AppState,
+    user_id: &str,
+    row: &jeeves_core::store::ConversationRow,
+) -> (String, Option<&'static str>) {
+    let c = row.conversation.as_str();
+    let first = || row.first_prompt.clone();
+    if c.starts_with(jeeves_core::CHAT_PREFIX) {
+        return (first(), None);
+    }
+    if let Some(id) = c.strip_prefix("schedule:") {
+        let title = state
+            .scheduler
+            .as_ref()
+            .and_then(|s| s.schedules().get(user_id, id).ok().flatten())
+            .map(|s| s.row.title)
+            .unwrap_or_else(first);
+        return (title, Some("Scheduled"));
+    }
+    if let Some(id) = c.strip_prefix("rule:") {
+        let title = state
+            .rules
+            .as_ref()
+            .and_then(|r| r.get(user_id, id).ok().flatten())
+            .map(|r| r.row.title)
+            .unwrap_or_else(first);
+        return (title, Some("Home rule"));
+    }
+    match c {
+        "api:ios" => ("iPhone chat".into(), Some("iPhone")),
+        "api:assist" => ("Voice (Home Assistant)".into(), Some("Voice")),
+        "api:mcp" | "mcp" => ("Claude Code and other MCP clients".into(), Some("MCP")),
+        "web" => (first(), None),
+        _ if c.starts_with("matrix:") => ("Matrix".into(), Some("Matrix")),
+        _ => (first(), Some("API")),
+    }
+}
+
+fn conversation_items(state: &AppState, user_id: &str) -> Result<Vec<views::ConversationItem>> {
+    let drive = drive_link(state, user_id);
+    state
+        .store
+        .conversations(user_id, CONVERSATION_LIST_LIMIT)?
+        .into_iter()
+        .map(|row| {
+            let files = state
+                .store
+                .conversation_files(user_id, &row.conversation)?
+                .into_iter()
+                .map(|f| file_link(&drive, f))
+                .collect();
+            let (title, badge) = conversation_label(state, user_id, &row);
+            Ok(views::ConversationItem {
+                conversation: row.conversation,
+                title,
+                badge,
+                last_at: row.last_at,
+                running: row.running,
+                files,
+            })
+        })
+        .collect()
+}
+
+/// Home: the conversation list and a box for a new chat.
 async fn home(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Response {
+    match conversation_items(&state, user.id()) {
+        Ok(items) => views::home(
+            nav(&user),
+            &user.0.display_name,
+            &state.confirmations.list(user.id()),
+            &items,
+        )
+        .into_response(),
+        Err(e) => internal_error(e),
+    }
+}
+
+/// One conversation as a chat.
+async fn chat_page(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(conversation): Path<String>,
+) -> Response {
+    let uid = user.id();
+    let build = || -> Result<Option<_>> {
+        let mut jobs = state
+            .store
+            .recent_conversation_jobs(uid, &conversation, CHAT_PAGE_LIMIT)?;
+        if jobs.is_empty() {
+            return Ok(None);
+        }
+        jobs.reverse();
+        let drive = drive_link(&state, uid);
+        let mut files: Vec<views::FileLink> = state
+            .store
+            .conversation_files(uid, &conversation)?
+            .into_iter()
+            .map(|f| file_link(&drive, f))
+            .collect();
+        let pending = state.confirmations.list(uid);
+        let messages: Vec<views::ChatMessage> = jobs
+            .into_iter()
+            .map(|job| {
+                let (mine, rest): (Vec<_>, Vec<_>) =
+                    files.drain(..).partition(|f| f.job_id == job.id);
+                files = rest;
+                views::ChatMessage {
+                    pending: pending
+                        .iter()
+                        .filter(|p| p.job_id == job.id)
+                        .cloned()
+                        .collect(),
+                    files: mine,
+                    job,
+                }
+            })
+            .collect();
+        let items = conversation_items(&state, uid)?;
+        let title = items
+            .iter()
+            .find(|i| i.conversation == conversation)
+            .map(|i| i.title.clone())
+            .unwrap_or_else(|| messages[0].job.prompt.clone());
+        Ok(Some(views::chat(
+            nav(&user),
+            &title,
+            &items,
+            &conversation,
+            &messages,
+        )))
+    };
+    match build() {
+        Ok(Some(page)) => page.into_response(),
+        Ok(None) => not_found(&user, "conversation"),
+        Err(e) => internal_error(e),
+    }
+}
+
+async fn activity_page(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Response {
@@ -533,7 +720,7 @@ async fn home(
             Some(r) if state.store.user(uid)?.is_some_and(|u| u.ha_allowed) => Some(r.list(uid)?),
             _ => None,
         };
-        Ok(views::home(
+        Ok(views::activity(
             nav(&user),
             &state.confirmations.list(uid),
             &schedules,
@@ -626,7 +813,7 @@ fn reply_conversation(
     user: &CurrentUser,
     job_id: &str,
 ) -> Result<Option<String>> {
-    Ok(own_job(state, user, job_id)?.and_then(|j| j.conversation))
+    Ok(own_job(state, user, job_id)?.map(|j| jeeves_core::reply_conversation(&j)))
 }
 
 async fn ask_form(
@@ -638,8 +825,10 @@ async fn ask_form(
     if prompt.is_empty() {
         return Redirect::to("/").into_response();
     }
-    let conversation = match form.reply_to.as_deref().filter(|r| !r.is_empty()) {
-        None => WEB_CONVERSATION.to_string(),
+    let reply_to = form.reply_to.as_deref().filter(|r| !r.is_empty());
+    // A new question starts a chat; a follow-up joins its job's.
+    let conversation = match reply_to {
+        None => jeeves_core::new_chat(),
         Some(job) => match reply_conversation(&state, &user, job) {
             Ok(Some(c)) => c,
             Ok(None) => return not_found(&user, "job"),
@@ -650,11 +839,11 @@ async fn ask_form(
         user_id: user.id().to_string(),
         prompt: prompt.to_string(),
         source: "web".into(),
-        conversation,
+        conversation: conversation.clone(),
     };
-    // The job runs on; its page shows progress and any confirmation.
+    // The job runs on; the chat shows progress and any confirmation.
     match state.dispatcher.dispatch(ask, state.confirmer()).await {
-        Ok(job) => Redirect::to(&format!("/jobs/{}", job.job_id)).into_response(),
+        Ok(_) => Redirect::to(&format!("{}#end", chat_url(&conversation))).into_response(),
         Err(e) => internal_error(e),
     }
 }
@@ -672,7 +861,17 @@ async fn confirm(
 ) -> Response {
     let allow = form.decision == "allow";
     match state.confirmations.answer(user.id(), id, allow) {
-        Some(job_id) => Redirect::to(&format!("/jobs/{job_id}")).into_response(),
+        Some(job_id) => {
+            // Back where it was asked: the job's conversation, else the job.
+            let conversation = own_job(&state, &user, &job_id)
+                .ok()
+                .flatten()
+                .and_then(|j| j.conversation);
+            match conversation {
+                Some(c) => Redirect::to(&format!("{}#end", chat_url(&c))).into_response(),
+                None => Redirect::to(&format!("/jobs/{job_id}")).into_response(),
+            }
+        }
         None => views::message(
             nav(&user),
             "Already answered",
@@ -709,7 +908,7 @@ async fn rule_action(
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match result {
-        Ok(()) => Redirect::to("/#rules").into_response(),
+        Ok(()) => Redirect::to("/activity#rules").into_response(),
         Err(e) => views::message(nav(&user), "Couldn't do that", &format!("{e:#}")).into_response(),
     }
 }
@@ -750,7 +949,7 @@ async fn schedule_action(
     };
     match result {
         Ok(Some(job_id)) => Redirect::to(&format!("/jobs/{job_id}")).into_response(),
-        Ok(None) => Redirect::to("/#schedules").into_response(),
+        Ok(None) => Redirect::to("/activity#schedules").into_response(),
         Err(e) => views::message(nav(&user), "Couldn't do that", &format!("{e:#}")).into_response(),
     }
 }
@@ -808,6 +1007,7 @@ async fn api_ask(
         }
         .into(),
         conversation,
+        // The app's chat and Siri keep their running context.
     };
     let job = match state.dispatcher.dispatch(ask, state.confirmer()).await {
         Ok(job) => job,

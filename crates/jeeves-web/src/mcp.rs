@@ -43,7 +43,7 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "prompt": {"type": "string", "description": "The request, in plain language."},
-                    "reply_to": {"type": "string", "description": "Optional job id to reply to (e.g. a scheduled check-in); the reply joins that job's conversation."}
+                    "reply_to": {"type": "string", "description": "Optional job id to reply to (e.g. a scheduled check-in or an earlier answer); the reply continues that exchange."}
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -245,9 +245,7 @@ async fn ask(state: &AppState, user: &CurrentUser, prompt: &str, reply_to: Optio
     let conversation = match reply_to {
         None => api_conversation(Some(CONVERSATION.into())),
         Some(job) => match own_job(state, user, job) {
-            Ok(Some(j)) => j
-                .conversation
-                .unwrap_or_else(|| api_conversation(Some(CONVERSATION.into()))),
+            Ok(Some(j)) => jeeves_core::reply_conversation(&j),
             Ok(None) => return text_result("No job with that id to reply to.".into(), true),
             Err(e) => return text_result(format!("{e:#}"), true),
         },

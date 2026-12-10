@@ -281,7 +281,41 @@ const MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX idx_rules_user ON rules (user_id);
     "#,
     ),
+    (
+        "0012_chats",
+        r#"
+    -- Dashboard chats: each question asked in the dashboard's ask box is its
+    -- own conversation, `chat:<id>`, which its follow-ups join. Questions from
+    -- the old shared `web` conversation become one chat each.
+    UPDATE jobs SET conversation = 'chat:' || id WHERE conversation = 'web';
+    UPDATE jobs SET conversation = 'chat:' || substr(conversation, 8)
+        WHERE conversation LIKE 'thread:%';
+    CREATE INDEX idx_jobs_user_conversation ON jobs (user_id, conversation, created_at);
+    -- What a created item is called (a Drive file's name), for links.
+    ALTER TABLE created_items ADD COLUMN label TEXT;
+    "#,
+    ),
 ];
+
+/// One conversation in the list: its jobs grouped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConversationRow {
+    pub conversation: String,
+    /// The first request in it.
+    pub first_prompt: String,
+    pub started_at: String,
+    pub last_at: String,
+    pub jobs: i64,
+    pub running: bool,
+}
+
+/// A file Jeeves created (a Neutrino Drive file), with its job.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreatedFile {
+    pub id: String,
+    pub label: String,
+    pub job_id: String,
+}
 
 /// A user's preferences (see `user_prefs`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -702,6 +736,76 @@ impl Store {
             params![system, kind, id, job_id, now(), user_id],
         )?;
         Ok(())
+    }
+
+    /// Records a created item with a name to show (a Drive file).
+    pub fn record_created_named(
+        &self,
+        user_id: &str,
+        system: &str,
+        kind: &str,
+        id: &str,
+        job_id: Option<&str>,
+        label: &str,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO created_items (system, kind, id, job_id, created_at, user_id, label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![system, kind, id, job_id, now(), user_id, label],
+        )?;
+        Ok(())
+    }
+
+    /// The user's conversations, most recently active first.
+    pub fn conversations(&self, user_id: &str, limit: usize) -> Result<Vec<ConversationRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT j.conversation, MIN(j.created_at), MAX(j.created_at), COUNT(*),
+                    MAX(j.status = 'running'),
+                    (SELECT f.prompt FROM jobs f
+                      WHERE f.user_id = j.user_id AND f.conversation = j.conversation
+                      ORDER BY f.created_at, f.id LIMIT 1)
+             FROM jobs j
+             WHERE j.user_id = ?1 AND j.conversation IS NOT NULL
+             GROUP BY j.conversation
+             ORDER BY MAX(j.created_at) DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, limit as i64], |r| {
+            Ok(ConversationRow {
+                conversation: r.get(0)?,
+                started_at: r.get(1)?,
+                last_at: r.get(2)?,
+                jobs: r.get(3)?,
+                running: r.get::<_, i64>(4)? != 0,
+                first_prompt: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The files Jeeves created in a conversation, oldest first.
+    pub fn conversation_files(
+        &self,
+        user_id: &str,
+        conversation: &str,
+    ) -> Result<Vec<CreatedFile>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT c.id, COALESCE(c.label, c.id), c.job_id
+             FROM created_items c JOIN jobs j ON j.id = c.job_id
+             WHERE c.user_id = ?1 AND j.conversation = ?2
+               AND c.system = 'neutrino' AND c.kind = 'drive_file'
+             ORDER BY c.created_at",
+        )?;
+        let rows = stmt.query_map(params![user_id, conversation], |r| {
+            Ok(CreatedFile {
+                id: r.get(0)?,
+                label: r.get(1)?,
+                job_id: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Whether Jeeves created this item for `user_id`.
@@ -2254,6 +2358,42 @@ mod tests {
             .unwrap();
         assert!(s.delete_unused_user(&pending).unwrap());
         assert!(s.user(&pending).unwrap().is_none());
+    }
+
+    #[test]
+    fn dashboard_questions_become_one_chat_each() {
+        let s = Store {
+            conn: Mutex::new(Connection::open_in_memory().unwrap()),
+        };
+        s.migrate_until(Some("0011_rules")).unwrap();
+        s.conn()
+            .execute_batch(
+                "INSERT INTO jobs (id, kind, source, role, prompt, conversation, status, created_at, user_id) VALUES
+                 ('a', 'interactive', 'web', 'assistant', 'comedy', 'web', 'completed', '2026-01-01T00:00:00Z', 'u'),
+                 ('b', 'interactive', 'web', 'assistant', 'vegas', 'web', 'completed', '2026-01-02T00:00:00Z', 'u'),
+                 ('c', 'interactive', 'web', 'assistant', 'watch it', 'thread:a', 'completed', '2026-01-03T00:00:00Z', 'u'),
+                 ('d', 'interactive', 'api', 'assistant', 'siri', 'api:siri', 'completed', '2026-01-04T00:00:00Z', 'u');",
+            )
+            .unwrap();
+        s.migrate().unwrap();
+        let conv = |id: &str| s.job(id).unwrap().unwrap().conversation.unwrap();
+        assert_eq!(conv("a"), "chat:a");
+        assert_eq!(conv("b"), "chat:b");
+        assert_eq!(conv("c"), "chat:a", "the follow-up joins its question");
+        assert_eq!(conv("d"), "api:siri");
+        let list = s.conversations("u", 10).unwrap();
+        let first: Vec<_> = list
+            .iter()
+            .map(|c| (c.conversation.as_str(), c.first_prompt.as_str(), c.jobs))
+            .collect();
+        assert_eq!(
+            first,
+            [
+                ("api:siri", "siri", 1),
+                ("chat:a", "comedy", 2),
+                ("chat:b", "vegas", 1)
+            ]
+        );
     }
 
     #[test]

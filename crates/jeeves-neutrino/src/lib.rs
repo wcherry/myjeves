@@ -95,10 +95,14 @@ impl Neutrino {
         let saved = drive::Drive::new(&self.client, access)
             .save(&name, "text/markdown", markdown.as_bytes())
             .await?;
-        if let Err(e) =
-            self.store
-                .record_created(&self.user_id, SYSTEM, "drive_file", &saved.id, job_id)
-        {
+        if let Err(e) = self.store.record_created_named(
+            &self.user_id,
+            SYSTEM,
+            "drive_file",
+            &saved.id,
+            job_id,
+            &saved.name,
+        ) {
             tracing::error!(error = %format!("{e:#}"), "could not record created item");
         }
         Ok(saved)

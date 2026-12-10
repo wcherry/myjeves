@@ -10,10 +10,37 @@ use crate::agent::{Agent, JobKind, RunOutcome, RunRequest, Turn};
 use crate::config::Config;
 use crate::policy::Confirmer;
 use crate::router::{Router, clip};
-use crate::store::Store;
+use crate::store::{JobRow, Store};
 
 /// Longest earlier answer replayed as history (research reports are long).
 const HISTORY_ANSWER_CHARS: usize = 4000;
+
+/// A chat: `chat:<id>`. The dashboard starts one per new question; a reply
+/// to a job in a shared conversation starts `chat:<that job's id>`.
+pub const CHAT_PREFIX: &str = "chat:";
+
+/// A new, empty chat.
+pub fn new_chat() -> String {
+    format!("{CHAT_PREFIX}{}", uuid::Uuid::now_v7())
+}
+
+/// The conversation a reply to `job` joins. A chat's, a schedule's or a
+/// rule's own conversation is kept (check-in replies see earlier runs). A
+/// job in a shared conversation (the app's chat, an API caller) starts a chat
+/// of its own, so the reply follows *that* exchange and not whatever was
+/// asked most recently.
+pub fn reply_conversation(job: &JobRow) -> String {
+    match job.conversation.as_deref() {
+        Some(c)
+            if c.starts_with("schedule:")
+                || c.starts_with("rule:")
+                || c.starts_with(CHAT_PREFIX) =>
+        {
+            c.to_string()
+        }
+        _ => format!("{CHAT_PREFIX}{}", job.id),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Ask {
@@ -22,7 +49,7 @@ pub struct Ask {
     pub prompt: String,
     /// Interface name recorded on the job: `web`, `api`, `matrix`, ...
     pub source: String,
-    /// Conversation for history, e.g. `web` or `matrix:!room:server`.
+    /// Conversation for history, e.g. `chat:<id>` or `matrix:!room:server`.
     pub conversation: String,
 }
 
@@ -149,29 +176,43 @@ impl Dispatcher {
         })
     }
 
-    /// Recent finished exchanges in the conversation, oldest first.
+    /// Recent finished exchanges in the conversation, oldest first. A chat
+    /// started by replying to a job elsewhere begins with that exchange.
     fn history(&self, user_id: &str, conversation: &str, turns: usize, hours: u32) -> Vec<Turn> {
         if turns == 0 {
             return Vec::new();
         }
-        let since = chrono::Utc::now() - chrono::Duration::hours(i64::from(hours));
-        match self
-            .store
-            .conversation_jobs(user_id, conversation, &since.to_rfc3339(), turns)
-        {
-            Ok(jobs) => jobs
-                .into_iter()
-                .filter_map(|j| {
-                    Some(Turn {
-                        user: j.prompt,
-                        assistant: clip(&j.result?, HISTORY_ANSWER_CHARS),
-                    })
+        let is_chat = conversation.starts_with(CHAT_PREFIX);
+        let root = conversation
+            .strip_prefix(CHAT_PREFIX)
+            .and_then(|id| self.store.job(id).ok().flatten())
+            .filter(|j| j.user_id == user_id && j.conversation.as_deref() != Some(conversation));
+        // A chat is one subject: its age doesn't matter, only its length.
+        let since = if is_chat {
+            chrono::DateTime::<chrono::Utc>::UNIX_EPOCH
+        } else {
+            chrono::Utc::now() - chrono::Duration::hours(i64::from(hours))
+        };
+        let replies = turns - usize::from(root.is_some());
+        let jobs =
+            match self
+                .store
+                .conversation_jobs(user_id, conversation, &since.to_rfc3339(), replies)
+            {
+                Ok(jobs) => jobs,
+                Err(e) => {
+                    tracing::error!(error = %format!("{e:#}"), "could not load history");
+                    Vec::new()
+                }
+            };
+        root.into_iter()
+            .chain(jobs)
+            .filter_map(|j| {
+                Some(Turn {
+                    user: j.prompt,
+                    assistant: clip(&j.result?, HISTORY_ANSWER_CHARS),
                 })
-                .collect(),
-            Err(e) => {
-                tracing::error!(error = %format!("{e:#}"), "could not load history");
-                Vec::new()
-            }
-        }
+            })
+            .collect()
     }
 }

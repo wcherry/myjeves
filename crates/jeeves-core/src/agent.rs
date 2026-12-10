@@ -73,7 +73,7 @@ pub struct RunRequest {
     /// Where the request came from: `cli`, `matrix`, `siri`, ...
     pub source: String,
     pub kind: JobKind,
-    /// Conversation the job belongs to (e.g. a Matrix room), for history.
+    /// Conversation the job belongs to (e.g. a Matrix room, `thread:<job>`), for history.
     pub conversation: Option<String>,
     /// Earlier exchanges in the conversation, oldest first.
     pub history: Vec<Turn>,

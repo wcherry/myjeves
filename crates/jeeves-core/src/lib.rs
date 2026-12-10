@@ -25,7 +25,7 @@ pub use config::{
     ChatConfig, Config, EmailAccount, EmailConfig, HomeAssistantConfig, MatrixConfig,
     NeutrinoConfig, PushConfig, RulesConfig, SchedulerConfig, UserLocation, WebConfig,
 };
-pub use dispatch::{Ask, Dispatched, Dispatcher, Start};
+pub use dispatch::{Ask, CHAT_PREFIX, Dispatched, Dispatcher, Start, new_chat, reply_conversation};
 pub use notify::{Notice, Notifier};
 pub use policy::{ConfirmRequest, Confirmer, Decision, DenyAll, PolicyConfig, ToolClass};
 pub use pricing::PricingConfig;
