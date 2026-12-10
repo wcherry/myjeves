@@ -1,14 +1,16 @@
-//! Read-only IMAP: implicit TLS, EXAMINE (never SELECT) and BODY.PEEK, so
-//! reading never marks mail as seen or changes a mailbox.
+//! Read-only IMAP: TLS or STARTTLS, EXAMINE (never SELECT) and BODY.PEEK, so
+//! reading never marks mail as seen or changes a mailbox. Logs in with a
+//! password, or with an Outlook access token (XOAUTH2).
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use futures_util::TryStreamExt;
 use jeeves_core::EmailAccount;
+use jeeves_core::config::{ImapSecurity, OutlookApp};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -47,53 +49,150 @@ const TIMEOUT: Duration = Duration::from_secs(45);
 
 pub struct ImapAccount {
     account: EmailAccount,
-    password: String,
+    auth: Auth,
     tls: TlsConnector,
+}
+
+/// How an account logs in.
+pub enum Auth {
+    Password(String),
+    /// Outlook.com: a refresh token traded for access tokens.
+    Outlook(OutlookAuth),
+}
+
+/// Called with a refresh token Microsoft replaced, to store it.
+pub type OnNewRefresh = Arc<dyn Fn(String) + Send + Sync>;
+
+pub struct OutlookAuth {
+    app: OutlookApp,
+    refresh_token: Mutex<String>,
+    on_new_refresh: Option<OnNewRefresh>,
+    access: Mutex<Option<(String, Instant)>>,
+}
+
+impl OutlookAuth {
+    pub fn new(
+        app: OutlookApp,
+        refresh_token: String,
+        on_new_refresh: Option<OnNewRefresh>,
+    ) -> Self {
+        Self {
+            app,
+            refresh_token: Mutex::new(refresh_token),
+            on_new_refresh,
+            access: Mutex::new(None),
+        }
+    }
+
+    /// A current access token, refreshed when it has less than five minutes left.
+    async fn access_token(&self) -> Result<String> {
+        if let Some((token, until)) = self.access.lock().unwrap().clone()
+            && Instant::now() < until
+        {
+            return Ok(token);
+        }
+        let refresh = self.refresh_token.lock().unwrap().clone();
+        let access = crate::oauth::refresh(&self.app, &refresh).await?;
+        if let Some(new) = access.new_refresh_token {
+            *self.refresh_token.lock().unwrap() = new.clone();
+            if let Some(store) = &self.on_new_refresh {
+                store(new);
+            }
+        }
+        let until = Instant::now() + Duration::from_secs(access.expires_in.saturating_sub(300));
+        *self.access.lock().unwrap() = Some((access.access_token.clone(), until));
+        Ok(access.access_token)
+    }
 }
 
 type Session = async_imap::Session<TlsStream<TcpStream>>;
 
 impl ImapAccount {
+    /// Password login, trusting the public certificate authorities.
     pub fn new(account: EmailAccount, password: String) -> Self {
-        let roots =
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs supports the default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        Self::with_auth(account, Auth::Password(password))
+    }
+
+    pub fn with_auth(account: EmailAccount, auth: Auth) -> Self {
         Self {
             account,
-            password,
-            tls: TlsConnector::from(Arc::new(config)),
+            auth,
+            tls: TlsConnector::from(Arc::new(crate::tls::public_roots())),
         }
+    }
+
+    /// Trusts only this certificate (DER): Proton Mail Bridge's own.
+    pub fn pin_certificate(mut self, der: Vec<u8>) -> Self {
+        self.tls = TlsConnector::from(Arc::new(crate::tls::pinned(der)));
+        self
+    }
+
+    /// Connects and encrypts (TLS, or STARTTLS after the greeting); returns
+    /// the client ready to log in.
+    pub(crate) async fn open(
+        tls: &TlsConnector,
+        host: &str,
+        port: u16,
+        security: ImapSecurity,
+    ) -> Result<async_imap::Client<TlsStream<TcpStream>>> {
+        let tcp = TcpStream::connect((host, port))
+            .await
+            .with_context(|| format!("connecting to {host}:{port}"))?;
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .with_context(|| format!("bad host name {host}"))?;
+        let tcp = match security {
+            ImapSecurity::Tls => tcp,
+            ImapSecurity::Starttls => {
+                let mut plain = async_imap::Client::new(tcp);
+                plain
+                    .read_response()
+                    .await
+                    .context("reading the server greeting")?
+                    .context("server closed the connection")?;
+                plain
+                    .run_command_and_check_ok("STARTTLS", None)
+                    .await
+                    .context("the server refused STARTTLS")?;
+                plain.into_inner()
+            }
+        };
+        let stream = tls
+            .connect(server_name, tcp)
+            .await
+            .with_context(|| format!("TLS with {host}"))?;
+        let mut client = async_imap::Client::new(stream);
+        if security == ImapSecurity::Tls {
+            client
+                .read_response()
+                .await
+                .context("reading the server greeting")?
+                .context("server closed the connection")?;
+        }
+        Ok(client)
     }
 
     async fn connect(&self) -> Result<Session> {
         let a = &self.account;
-        let tcp = TcpStream::connect((a.host.as_str(), a.port))
-            .await
-            .with_context(|| format!("connecting to {}:{}", a.host, a.port))?;
-        let server_name = rustls::pki_types::ServerName::try_from(a.host.clone())
-            .with_context(|| format!("bad host name {}", a.host))?;
-        let tls = self
-            .tls
-            .connect(server_name, tcp)
-            .await
-            .with_context(|| format!("TLS with {}", a.host))?;
-        let mut client = async_imap::Client::new(tls);
-        client
-            .read_response()
-            .await
-            .context("reading the server greeting")?
-            .context("server closed the connection")?;
-        client
-            .login(&a.username, &self.password)
-            .await
-            .map_err(|(e, _)| e)
-            .with_context(|| format!("logging in as {}", a.username))
+        let client = Self::open(&self.tls, &a.host, a.port, a.security).await?;
+        match &self.auth {
+            Auth::Password(password) => client
+                .login(&a.username, password)
+                .await
+                .map_err(|(e, _)| e)
+                .with_context(|| format!("logging in as {}", a.username)),
+            Auth::Outlook(outlook) => {
+                let token = outlook.access_token().await?;
+                let auth = crate::oauth::XOAuth2 {
+                    user: a.username.clone(),
+                    access_token: token,
+                };
+                client
+                    .authenticate("XOAUTH2", &auth)
+                    .await
+                    .map_err(|(e, _)| e)
+                    .with_context(|| format!("signing in as {} with Microsoft", a.username))
+            }
+        }
     }
 
     async fn fetch_inner(&self, query: &Query) -> Result<Vec<RawMail>> {

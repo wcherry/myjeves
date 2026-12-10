@@ -87,14 +87,23 @@ impl UserTools {
             jeeves_neutrino::register(&mut tools, Arc::new(neutrino))?;
         }
         if !secrets.email.is_empty() {
+            // An account that can't be set up (Bridge removed, say) is left
+            // out; the others still work.
             let sources = secrets
                 .email
                 .iter()
-                .map(|c| {
-                    Arc::new(jeeves_email::ImapAccount::new(
-                        email_account(c),
-                        c.password.clone(),
-                    )) as Arc<dyn jeeves_email::MailSource>
+                .filter_map(|c| {
+                    match imap_account(
+                        &self.config,
+                        c,
+                        Some((self.secrets.clone(), user.id.clone())),
+                    ) {
+                        Ok(a) => Some(Arc::new(a) as Arc<dyn jeeves_email::MailSource>),
+                        Err(e) => {
+                            tracing::warn!(user = user.username, error = %format!("{e:#}"), "email account left out");
+                            None
+                        }
+                    }
                 })
                 .collect();
             let email = jeeves_email::Email::new(
@@ -137,9 +146,70 @@ pub fn email_account(c: &EmailCreds) -> EmailAccount {
         name: c.name.clone(),
         host: c.host.clone(),
         port: c.port,
+        security: c.security,
         username: c.username.clone(),
         password_env: String::new(),
         mailboxes: c.mailboxes.clone(),
+    }
+}
+
+/// Where Jeeves stores a refresh token Microsoft replaced.
+pub type RefreshStore = (Arc<Secrets>, String);
+
+/// The IMAP connection for stored credentials. Proton goes through the
+/// admin's Bridge (pinned certificate); Outlook signs in with its refresh
+/// token, storing replacements through `store` when given.
+pub fn imap_account(
+    config: &Config,
+    c: &EmailCreds,
+    store: Option<RefreshStore>,
+) -> Result<jeeves_email::ImapAccount> {
+    use jeeves_email::providers::Provider;
+    let mut account = email_account(c);
+    match Provider::from_id(&c.provider) {
+        Provider::Proton => {
+            let bridge = config.email.proton.as_ref().with_context(|| {
+                format!(
+                    "{}: Proton Mail Bridge is no longer set up on this server; ask the admin",
+                    c.name
+                )
+            })?;
+            account.host = bridge.host.clone();
+            account.port = bridge.port;
+            account.security = bridge.security;
+            let cert = jeeves_email::providers::bridge_certificate(bridge)?;
+            Ok(jeeves_email::ImapAccount::new(account, c.password.clone()).pin_certificate(cert))
+        }
+        Provider::Outlook => {
+            let app = config.email.outlook.clone().with_context(|| {
+                format!(
+                    "{}: Outlook sign-in is no longer set up on this server; ask the admin",
+                    c.name
+                )
+            })?;
+            let refresh = c
+                .oauth_refresh
+                .clone()
+                .with_context(|| format!("{}: not signed in to Microsoft", c.name))?;
+            let on_new = store.map(|(secrets, user_id)| {
+                let name = c.name.clone();
+                Arc::new(move |token: String| {
+                    let saved = secrets.update(&user_id, |s| {
+                        for a in s.email.iter_mut().filter(|a| a.name == name) {
+                            a.oauth_refresh = Some(token.clone());
+                        }
+                    });
+                    if let Err(e) = saved {
+                        tracing::warn!(account = name, error = %format!("{e:#}"), "could not store Microsoft's new refresh token");
+                    }
+                }) as jeeves_email::OnNewRefresh
+            });
+            Ok(jeeves_email::ImapAccount::with_auth(
+                account,
+                jeeves_email::Auth::Outlook(jeeves_email::OutlookAuth::new(app, refresh, on_new)),
+            ))
+        }
+        _ => Ok(jeeves_email::ImapAccount::new(account, c.password.clone())),
     }
 }
 
@@ -184,7 +254,7 @@ impl jeeves_web::SettingsCheck for Checker {
     }
 
     async fn email(&self, creds: &EmailCreds) -> Result<String> {
-        let account = jeeves_email::ImapAccount::new(email_account(creds), creds.password.clone());
+        let account = imap_account(&self.config, creds, None)?;
         let boxes = account.check().await?;
         Ok(boxes
             .iter()
@@ -294,6 +364,9 @@ pub fn import_env(config: &Config, secrets: &Secrets, user: &UserRow) -> Result<
             username: a.username.clone(),
             password: password.split_whitespace().collect(),
             mailboxes: a.mailboxes.clone(),
+            provider: String::new(),
+            security: a.security,
+            oauth_refresh: None,
         });
     }
     if done.is_empty() {

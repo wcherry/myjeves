@@ -55,8 +55,18 @@ pub struct EmailCreds {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// App password (or Bridge password); empty for Outlook.
     pub password: String,
     pub mailboxes: Vec<String>,
+    /// "gmail", "outlook", "yahoo", "proton" or "other" (empty before
+    /// providers existed: same as "other").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(default)]
+    pub security: crate::config::ImapSecurity,
+    /// Outlook: the OAuth refresh token (Microsoft replaces it as it's used).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_refresh: Option<String>,
 }
 
 pub struct SecretBox {

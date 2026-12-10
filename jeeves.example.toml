@@ -154,12 +154,31 @@ body_chars = 3000                # characters of each body given to the reader
 # password_env = "JEEVES_EMAIL_GMAIL_PASSWORD"
 # mailboxes = ["INBOX"]
 
-# Any other IMAP server (port 993, TLS).
+# Any other IMAP server (port 993, TLS; security = "starttls" for port 143).
 # [[email.accounts]]
 # name = "work"
 # host = "imap.example.com"
 # username = "you@example.com"
 # password_env = "JEEVES_EMAIL_WORK_PASSWORD"
+
+# Users add their own accounts on their Settings page (Gmail, Outlook, Yahoo,
+# Proton, other IMAP). Proton and Outlook need these two, set by the admin;
+# without them those choices tell users to contact the admin.
+
+# Proton Mail Bridge (the protonmail-bridge service in compose.yaml). After
+# Bridge is running, `jeeves proton-cert` saves its certificate here; Jeeves
+# accepts only that certificate from it.
+# [email.proton]
+# host = "protonmail-bridge"
+# port = 143
+# security = "starttls"
+# certificate = "data/proton-bridge.pem"
+
+# Outlook.com / Hotmail: Microsoft only allows sign-in (OAuth) for IMAP now.
+# Register an app once (README → Email → Outlook) and put its client id here.
+# [email.outlook]
+# client_id = "00000000-0000-0000-0000-000000000000"
+# tenant = "consumers"   # "common" to allow work/school accounts too
 
 # Optional Matrix channel (needs a build with `--features matrix`). Start a message with "research:" to skip
 # the router and start a background job directly.

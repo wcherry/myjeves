@@ -81,7 +81,20 @@ pub struct AppState {
     pub secrets: Arc<Secrets>,
     pub checker: Option<Arc<dyn SettingsCheck>>,
     pub limiter: RateLimiter,
+    /// Microsoft sign-ins waiting for the user to enter their code, by user id.
+    pub outlook_pending: OutlookSignIns,
 }
+
+/// A Microsoft sign-in in progress (Outlook email).
+pub struct OutlookSignIn {
+    pub name: String,
+    pub username: String,
+    pub mailboxes: Vec<String>,
+    pub code: jeeves_email::oauth::DeviceCode,
+    pub expires: std::time::Instant,
+}
+
+pub type OutlookSignIns = std::sync::Mutex<std::collections::HashMap<String, OutlookSignIn>>;
 
 impl AppState {
     pub fn confirmer(&self) -> Arc<WebConfirmer> {
@@ -103,6 +116,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/settings/neutrino", post(save_neutrino))
         .route("/settings/neutrino/remove", post(remove_neutrino))
         .route("/settings/email", post(add_email))
+        .route("/settings/email/outlook/start", post(outlook_start))
+        .route("/settings/email/outlook/finish", post(outlook_finish))
+        .route("/settings/email/outlook/cancel", post(outlook_cancel))
         .route("/settings/email/{name}/remove", post(remove_email))
         .route("/api/me", get(api_me))
         .route("/mcp", get(mcp::no_stream).post(mcp::handle))
@@ -1171,6 +1187,37 @@ async fn api_me(Extension(user): Extension<CurrentUser>) -> Response {
 // ---- settings (the user's own credentials) ----
 
 fn settings_view(state: &AppState, user: &CurrentUser, note: Option<(bool, String)>) -> Response {
+    settings_view_open(state, user, note, None)
+}
+
+/// Settings, with one email provider's form open (after a failed attempt).
+fn settings_view_open(
+    state: &AppState,
+    user: &CurrentUser,
+    note: Option<(bool, String)>,
+    provider: Option<&str>,
+) -> Response {
+    use jeeves_email::providers::Provider;
+    let pending = {
+        let mut map = state.outlook_pending.lock().unwrap();
+        map.retain(|_, p| p.expires > std::time::Instant::now());
+        map.get(user.id()).map(|p| {
+            (
+                p.name.clone(),
+                p.username.clone(),
+                p.code.user_code.clone(),
+                p.code.verification_uri.clone(),
+            )
+        })
+    };
+    let choices = views::EmailChoices {
+        proton_unavailable: Provider::Proton.unavailable(&state.config.email),
+        outlook_unavailable: Provider::Outlook.unavailable(&state.config.email),
+        outlook_pending: pending
+            .as_ref()
+            .map(|(n, u, c, uri)| (n.as_str(), u.as_str(), c.as_str(), uri.as_str())),
+        selected: provider,
+    };
     let secrets = if state.secrets.enabled() {
         match state.secrets.load(user.id()) {
             Ok(s) => Some(s),
@@ -1188,6 +1235,7 @@ fn settings_view(state: &AppState, user: &CurrentUser, note: Option<(bool, Strin
         secrets.as_ref(),
         &prefs,
         user.0.ha_allowed,
+        &choices,
         note.as_ref().map(|(ok, t)| (*ok, t.as_str())),
     )
     .into_response()
@@ -1388,13 +1436,94 @@ async fn remove_neutrino(
 
 #[derive(Deserialize)]
 struct EmailForm {
+    /// gmail, yahoo, proton or other (Outlook signs in instead).
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
     name: String,
+    #[serde(default)]
     host: String,
     port: Option<String>,
+    #[serde(default)]
+    security: String,
     username: String,
+    #[serde(default)]
     password: String,
     #[serde(default)]
     mailboxes: String,
+}
+
+fn parse_mailboxes(text: &str) -> Vec<String> {
+    let boxes: Vec<String> = text
+        .split(',')
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    if boxes.is_empty() {
+        vec!["INBOX".into()]
+    } else {
+        boxes
+    }
+}
+
+/// The account name: as typed, else the provider's id.
+fn account_name(typed: &str, provider: &str) -> String {
+    let typed = typed.trim().to_ascii_lowercase();
+    if typed.is_empty() {
+        provider.to_string()
+    } else {
+        typed
+    }
+}
+
+/// Whether the user may add an account called `name`.
+fn check_new_account(state: &AppState, user: &CurrentUser, name: &str) -> Result<(), String> {
+    if accounts::check_username(name).is_err() {
+        return Err("Name the account with a short lower-case word, e.g. gmail.".into());
+    }
+    let current = state
+        .secrets
+        .load(user.id())
+        .map_err(|e| format!("{e:#}"))?;
+    if current.email.iter().any(|a| a.name == name) {
+        return Err(format!(
+            "There is already an account named {name}; remove it first or pick another name."
+        ));
+    }
+    if current.email.len() >= MAX_EMAIL_ACCOUNTS {
+        return Err(format!("At most {MAX_EMAIL_ACCOUNTS} email accounts."));
+    }
+    Ok(())
+}
+
+/// Checks the account by logging in, then stores it.
+async fn save_email_account(state: &AppState, user: &CurrentUser, creds: EmailCreds) -> Response {
+    let name = creds.name.clone();
+    let provider = creds.provider.clone();
+    let fail = |msg: String| settings_view_open(state, user, Some((false, msg)), Some(&provider));
+    let checked = match &state.checker {
+        Some(c) => match c.email(&creds).await {
+            Ok(what) => format!("{name} connected: {what}."),
+            Err(e) => return fail(format!("Not saved: {e:#}")),
+        },
+        None => format!("{name} saved."),
+    };
+    // Checked again: another tab may have added one meanwhile.
+    if let Err(msg) = check_new_account(state, user, &name) {
+        return fail(msg);
+    }
+    match state.secrets.update(user.id(), |s| s.email.push(creds)) {
+        Ok(()) => {
+            tracing::info!(
+                user = user.0.username,
+                account = name,
+                provider,
+                "email account saved"
+            );
+            settings_view(state, user, Some((true, checked)))
+        }
+        Err(e) => fail(format!("{e:#}")),
+    }
 }
 
 /// Most email accounts per user.
@@ -1405,81 +1534,185 @@ async fn add_email(
     Extension(user): Extension<CurrentUser>,
     Form(form): Form<EmailForm>,
 ) -> Response {
-    let name = form.name.trim().to_ascii_lowercase();
-    let port = match form
-        .port
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
-        None => Ok(993),
-        Some(p) => p.parse::<u16>(),
+    use jeeves_email::providers::Provider;
+    let provider = Provider::from_id(form.provider.trim());
+    let fail =
+        |msg: String| settings_view_open(&state, &user, Some((false, msg)), Some(provider.id()));
+    if provider == Provider::Outlook {
+        return fail("Outlook accounts are added by signing in with Microsoft.".into());
+    }
+    if let Some(why) = provider.unavailable(&state.config.email) {
+        return fail(why.into());
+    }
+    let name = account_name(&form.name, provider.id());
+    if provider == Provider::Other && form.name.trim().is_empty() {
+        return fail("Name the account with a short lower-case word, e.g. work.".into());
+    }
+    let (host, port, security) = match provider.server() {
+        Some((host, port, security)) => (host.to_string(), port, security),
+        None if provider == Provider::Proton => {
+            // Where Bridge is comes from the server's settings at each use.
+            let bridge = state.config.email.proton.as_ref().expect("checked above");
+            (bridge.host.clone(), bridge.port, bridge.security)
+        }
+        None => {
+            let security = if form.security == "starttls" {
+                jeeves_core::config::ImapSecurity::Starttls
+            } else {
+                jeeves_core::config::ImapSecurity::Tls
+            };
+            let default_port = match security {
+                jeeves_core::config::ImapSecurity::Tls => 993,
+                jeeves_core::config::ImapSecurity::Starttls => 143,
+            };
+            let port = match form
+                .port
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                None => default_port,
+                Some(p) => p.parse::<u16>().unwrap_or(0),
+            };
+            let host = form.host.trim().to_ascii_lowercase();
+            if port == 0
+                || host.is_empty()
+                || !host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            {
+                return fail("Give the IMAP server (e.g. imap.example.com) and port.".into());
+            }
+            (host, port, security)
+        }
     };
-    let mailboxes: Vec<String> = form
-        .mailboxes
-        .split(',')
-        .map(|m| m.trim().to_string())
-        .filter(|m| !m.is_empty())
-        .collect();
     let creds = EmailCreds {
         name: name.clone(),
-        host: form.host.trim().to_ascii_lowercase(),
-        port: port.unwrap_or(0),
+        host,
+        port,
         username: form.username.trim().to_string(),
         // App passwords are often shown with spaces ("abcd efgh ...").
         password: form.password.split_whitespace().collect(),
-        mailboxes: if mailboxes.is_empty() {
-            vec!["INBOX".into()]
-        } else {
-            mailboxes
-        },
+        mailboxes: parse_mailboxes(&form.mailboxes),
+        provider: provider.id().to_string(),
+        security,
+        oauth_refresh: None,
     };
-    let fail = |msg: String| settings_view(&state, &user, Some((false, msg)));
-    if accounts::check_username(&name).is_err() {
-        return fail("Name the account with a short lower-case word, e.g. gmail.".into());
-    }
-    if creds.port == 0
-        || creds.host.is_empty()
-        || !creds
-            .host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
-    {
-        return fail("Give the IMAP server (e.g. imap.gmail.com) and port (993).".into());
-    }
     if creds.username.is_empty() || creds.password.is_empty() {
-        return fail("Give the account's username and app password.".into());
+        return fail("Give the account's address and password.".into());
     }
-    let current = match state.secrets.load(user.id()) {
-        Ok(s) => s,
+    if let Err(msg) = check_new_account(&state, &user, &name) {
+        return fail(msg);
+    }
+    save_email_account(&state, &user, creds).await
+}
+
+#[derive(Deserialize)]
+struct OutlookForm {
+    #[serde(default)]
+    name: String,
+    username: String,
+    #[serde(default)]
+    mailboxes: String,
+}
+
+/// Starts a Microsoft sign-in: shows the user a code to enter.
+async fn outlook_start(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Form(form): Form<OutlookForm>,
+) -> Response {
+    use jeeves_email::providers::Provider;
+    let fail = |msg: String| settings_view_open(&state, &user, Some((false, msg)), Some("outlook"));
+    let Some(app) = state.config.email.outlook.clone() else {
+        return fail(
+            Provider::Outlook
+                .unavailable(&state.config.email)
+                .unwrap_or_default()
+                .into(),
+        );
+    };
+    let name = account_name(&form.name, "outlook");
+    let username = form.username.trim().to_string();
+    if !username.contains('@') {
+        return fail("Give your Outlook address.".into());
+    }
+    if let Err(msg) = check_new_account(&state, &user, &name) {
+        return fail(msg);
+    }
+    let code = match jeeves_email::oauth::start(&app).await {
+        Ok(c) => c,
         Err(e) => return fail(format!("{e:#}")),
     };
-    if current.email.iter().any(|a| a.name == name) {
-        return fail(format!(
-            "There is already an account named {name}; remove it first."
-        ));
-    }
-    if current.email.len() >= MAX_EMAIL_ACCOUNTS {
-        return fail(format!("At most {MAX_EMAIL_ACCOUNTS} email accounts."));
-    }
-    let checked = match &state.checker {
-        Some(c) => match c.email(&creds).await {
-            Ok(what) => format!("{name} connected: {what}."),
-            Err(e) => return fail(format!("Not saved: {e:#}")),
+    let expires = std::time::Instant::now() + Duration::from_secs(code.expires_in.min(1800));
+    state.outlook_pending.lock().unwrap().insert(
+        user.id().to_string(),
+        OutlookSignIn {
+            name,
+            username,
+            mailboxes: parse_mailboxes(&form.mailboxes),
+            code,
+            expires,
         },
-        None => format!("{name} saved."),
+    );
+    settings_view_open(&state, &user, None, Some("outlook"))
+}
+
+/// Asks Microsoft whether the user finished signing in; saves the account if so.
+async fn outlook_finish(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Response {
+    let fail = |msg: String| settings_view_open(&state, &user, Some((false, msg)), Some("outlook"));
+    let (Some(app), Some((device_code, name, username, mailboxes))) = (
+        state.config.email.outlook.clone(),
+        state
+            .outlook_pending
+            .lock()
+            .unwrap()
+            .get(user.id())
+            .map(|p| {
+                (
+                    p.code.device_code.clone(),
+                    p.name.clone(),
+                    p.username.clone(),
+                    p.mailboxes.clone(),
+                )
+            }),
+    ) else {
+        return fail("No Microsoft sign-in is waiting; start again.".into());
     };
-    match state.secrets.update(user.id(), |s| s.email.push(creds)) {
-        Ok(()) => {
-            tracing::info!(
-                user = user.0.username,
-                account = name,
-                "email account saved"
-            );
-            settings_view(&state, &user, Some((true, checked)))
+    let refresh_token = match jeeves_email::oauth::poll(&app, &device_code).await {
+        Ok(jeeves_email::oauth::Poll::Pending) => {
+            return fail("Microsoft says the sign-in isn't finished yet. Enter the code, accept, then press the button again.".into());
         }
-        Err(e) => fail(format!("{e:#}")),
-    }
+        Ok(jeeves_email::oauth::Poll::Done { refresh_token }) => refresh_token,
+        Err(e) => {
+            state.outlook_pending.lock().unwrap().remove(user.id());
+            return fail(format!("{e:#}"));
+        }
+    };
+    state.outlook_pending.lock().unwrap().remove(user.id());
+    let creds = EmailCreds {
+        name,
+        host: jeeves_email::oauth::HOST.into(),
+        port: 993,
+        username,
+        password: String::new(),
+        mailboxes,
+        provider: "outlook".into(),
+        security: jeeves_core::config::ImapSecurity::Tls,
+        oauth_refresh: Some(refresh_token),
+    };
+    save_email_account(&state, &user, creds).await
+}
+
+async fn outlook_cancel(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Response {
+    state.outlook_pending.lock().unwrap().remove(user.id());
+    settings_view(&state, &user, None)
 }
 
 async fn remove_email(

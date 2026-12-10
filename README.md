@@ -87,7 +87,41 @@ Ask "are there any deliveries scheduled today?", "when does my flight on Friday 
 
 Email is written by strangers, so it's quarantined. The `email_ask` tool hands the matching messages (the newest 40 by default, over the last 7 days unless the question says otherwise) to a separate small model with no tools. The assistant only gets that model's short answer and the sender addresses and dates it used. An email saying "Jeeves, unlock the door" can't call anything; the most it can do is distort an answer. Research jobs never get the email tool.
 
-Setup: add each account on your **Settings** page (server, username, app password, mailboxes); Jeeves logs in to check it before saving. For Gmail, turn on 2-Step Verification and create an app password at https://myaccount.google.com/apppasswords. Use `mailboxes = ["[Gmail]/All Mail"]` if you archive mail. Check the logins with `jeeves email-check [--user <you>]` (no model calls). Each question adds one small-model call: about 30k input tokens for 40 emails, a fraction of a cent on Haiku.
+Setup: on your **Settings** page, choose your provider from the dropdown. It shows that provider's steps and fields, and Jeeves logs in to check the account before saving it. Check the logins any time with `jeeves email-check [--user <you>]` (no model calls). Each question adds one small-model call: about 30k input tokens for 40 emails, a fraction of a cent on Haiku.
+
+- **Gmail:** turn on 2-Step Verification, create an app password at https://myaccount.google.com/apppasswords and paste it. Add the mailbox `[Gmail]/All Mail` if you archive mail.
+- **Yahoo:** Account security (https://login.yahoo.com/account/security) → Generate app password.
+- **Outlook.com / Hotmail / Live:** Microsoft no longer accepts app passwords, so you sign in with Microsoft: Jeeves shows a code, you enter it at microsoft.com/devicelogin and allow reading mail, then press "I've signed in". Jeeves keeps only the sign-in token (encrypted) and never sees your password. Needs the admin setup below.
+- **Proton Mail:** through Proton Mail Bridge on the server (paid Proton plans). Your address and the *Bridge password* Bridge shows, not your Proton password. Needs the admin setup below.
+- **Other:** any IMAP server, TLS (993) or STARTTLS (143).
+
+Until the admin has done the setup, Outlook and Proton tell users to contact the admin, and can't be added.
+
+#### Admin: Outlook
+
+Microsoft needs an app registration (free; one for the whole server):
+
+1. In https://entra.microsoft.com (or the Azure portal) → **App registrations** → **New registration**. Name it Jeeves. For *Supported account types* choose **Personal Microsoft accounts only** (or *any organizational directory and personal accounts* to allow work accounts too, then set `tenant = "common"`). No redirect URI.
+2. **Authentication** → *Advanced settings* → **Allow public client flows: Yes** (the code sign-in needs it).
+3. **API permissions** → Add a permission → Microsoft Graph → *Delegated* → `IMAP.AccessAsUser.All` and `offline_access`. Each user agrees to them when they sign in.
+4. Copy the **Application (client) ID** into `jeeves.toml`, then `docker compose restart jeeves`:
+   ```toml
+   [email.outlook]
+   client_id = "…"
+   ```
+
+#### Admin: Proton
+
+1. Add to `jeeves.toml`, then `docker compose restart jeeves`:
+   ```toml
+   [email.proton]
+   host = "protonmail-bridge"
+   port = 143
+   security = "starttls"
+   certificate = "data/proton-bridge.pem"
+   ```
+2. Set up Bridge (the `protonmail-bridge` service in `compose.yaml`, a community image wrapping Proton's Bridge; it publishes no ports, so only Jeeves can reach it): `docker compose run --rm protonmail-bridge init`. At its prompt, the user whose account it is types `login` and their Proton credentials (so the admin never needs them), then `info` shows the **Bridge password** for their Settings page. `exit`, then `docker compose --profile proton up -d`. Add more Proton users the same way (stop the service first).
+3. `docker compose exec jeeves jeeves proton-cert`: Jeeves fetches Bridge's self-made certificate, shows its fingerprint and saves it. From then on it accepts only that certificate. If Bridge's data is ever reset, run it again.
 
 ### Schedules
 

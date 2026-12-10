@@ -108,7 +108,11 @@ fn add_user(store: &Store, username: &str, password: &str, role: &str) -> String
 }
 
 fn app(responses: Vec<Value>) -> App {
-    let config = Arc::new(Config::default());
+    app_with(responses, Config::default())
+}
+
+fn app_with(responses: Vec<Value>, config: Config) -> App {
+    let config = Arc::new(config);
     let llm = Arc::new(ScriptedLlm {
         responses: Mutex::new(responses.into()),
     });
@@ -156,6 +160,7 @@ fn app(responses: Vec<Value>) -> App {
         secrets,
         checker: None,
         limiter: auth::RateLimiter::default(),
+        outlook_pending: Default::default(),
     });
     App {
         router: super::router(state.clone()),
@@ -1901,4 +1906,214 @@ async fn mcp_asks_as_the_tokens_user() {
     assert!(!body.to_string().contains("Malta report"));
     let (text, err) = call_tool(&app, "ask", json!({"prompt": " "})).await;
     assert!(err && text.contains("required"));
+}
+
+// ---- email providers ----
+
+#[tokio::test]
+async fn email_providers_and_what_the_admin_must_set_up() {
+    let app = app(vec![]);
+    let ann = app.login().await;
+    let page = text(app.send(get_req("/settings", Some(&ann))).await).await;
+    assert!(page.contains(r#"<select id="e_provider">"#));
+    for label in [
+        "Gmail",
+        "Outlook.com / Hotmail",
+        "Yahoo Mail",
+        "Proton Mail",
+        "Other (IMAP)",
+    ] {
+        assert!(page.contains(label), "{label}");
+    }
+    // Without Bridge or a Microsoft app, those two only say to ask the admin.
+    assert!(page.contains("Contact the admin to use Proton."));
+    assert!(page.contains("Contact the admin to use Outlook."));
+    assert!(!page.contains("Bridge password"));
+    // The script-free switch: CSS shows the chosen provider's form.
+    assert!(page.contains(r#".providers:has(option[value="yahoo"]:checked) .p-yahoo"#));
+
+    // The server refuses them too.
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email",
+            Some(&ann),
+            "provider=proton&username=ann%40proton.me&password=bridgepw",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("Contact the admin to use Proton."));
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email/outlook/start",
+            Some(&ann),
+            "username=ann%40outlook.com",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("Contact the admin to use Outlook."));
+    assert!(app.state.secrets.load(&app.user).unwrap().email.is_empty());
+
+    // Yahoo fills in its own server; the name defaults to the provider.
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email",
+            Some(&ann),
+            "provider=yahoo&name=&username=ann%40yahoo.com&password=abcd+efgh&mailboxes=",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("yahoo saved"), "{page}");
+    let stored = app.state.secrets.load(&app.user).unwrap().email;
+    assert_eq!(
+        (
+            stored[0].name.as_str(),
+            stored[0].host.as_str(),
+            stored[0].port,
+            stored[0].provider.as_str()
+        ),
+        ("yahoo", "imap.mail.yahoo.com", 993, "yahoo")
+    );
+    assert!(
+        page.contains("Yahoo Mail</td>"),
+        "the table names the provider"
+    );
+}
+
+/// A stand-in for Microsoft's sign-in: the user hasn't finished, then has.
+async fn fake_microsoft() -> String {
+    use axum::routing::post;
+    let polls = Arc::new(AtomicUsize::new(0));
+    let router = axum::Router::new()
+        .route(
+            "/consumers/oauth2/v2.0/devicecode",
+            post(|body: String| async move {
+                assert!(body.contains("client_id=app-1") && body.contains("IMAP.AccessAsUser.All"));
+                axum::Json(json!({"device_code": "dc-secret", "user_code": "ABCD-1234",
+                    "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 5}))
+            }),
+        )
+        .route(
+            "/consumers/oauth2/v2.0/token",
+            post(move |body: String| {
+                let polls = polls.clone();
+                async move {
+                    assert!(body.contains("device_code=dc-secret"));
+                    if polls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "authorization_pending"})))
+                    } else {
+                        (StatusCode::OK, axum::Json(json!({"access_token": "at", "refresh_token": "rt-secret",
+                            "expires_in": 3600, "token_type": "Bearer"})))
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn outlook_signs_in_with_a_code_and_proton_uses_the_bridge() {
+    let dir = std::env::temp_dir().join(format!("jeeves-bridge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cert = dir.join("bridge.pem");
+    std::fs::write(
+        &cert,
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    let mut config = Config::default();
+    config.email.outlook = Some(jeeves_core::config::OutlookApp {
+        client_id: "app-1".into(),
+        tenant: "consumers".into(),
+        authority: fake_microsoft().await,
+    });
+    config.email.proton = Some(jeeves_core::config::ProtonBridge {
+        host: "protonbridge".into(),
+        port: 143,
+        security: jeeves_core::config::ImapSecurity::Starttls,
+        certificate: cert,
+    });
+    let app = app_with(vec![], config);
+    let ann = app.login().await;
+    let page = text(app.send(get_req("/settings", Some(&ann))).await).await;
+    assert!(!page.contains("Contact the admin"));
+    assert!(page.contains("Bridge password") && page.contains("Sign in with Microsoft"));
+
+    // Proton: the address and Bridge password; the server is the admin's Bridge.
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email",
+            Some(&ann),
+            "provider=proton&username=ann%40proton.me&password=bridgepw",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("proton saved"), "{page}");
+    let stored = app.state.secrets.load(&app.user).unwrap().email;
+    assert_eq!(
+        (stored[0].host.as_str(), stored[0].port),
+        ("protonbridge", 143)
+    );
+    assert_eq!(
+        stored[0].security,
+        jeeves_core::config::ImapSecurity::Starttls
+    );
+
+    // Outlook: a code to enter at Microsoft, then "I've signed in".
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email/outlook/start",
+            Some(&ann),
+            "name=&username=ann%40outlook.com&mailboxes=",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("ABCD-1234") && page.contains("https://microsoft.com/devicelogin"));
+    assert!(
+        !page.contains("dc-secret"),
+        "the device code stays on the server"
+    );
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email/outlook/finish",
+            Some(&ann),
+            "",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("isn't finished yet") && page.contains("ABCD-1234"));
+    let page = text(
+        app.send(form(
+            Method::POST,
+            "/settings/email/outlook/finish",
+            Some(&ann),
+            "",
+        ))
+        .await,
+    )
+    .await;
+    assert!(page.contains("outlook saved"), "{page}");
+    assert!(!page.contains("rt-secret") && !page.contains("ABCD-1234"));
+    let stored = app.state.secrets.load(&app.user).unwrap().email;
+    let outlook = stored.iter().find(|a| a.name == "outlook").unwrap();
+    assert_eq!(outlook.oauth_refresh.as_deref(), Some("rt-secret"));
+    assert_eq!(
+        (outlook.host.as_str(), outlook.password.as_str()),
+        ("outlook.office365.com", "")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

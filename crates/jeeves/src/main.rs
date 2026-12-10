@@ -82,6 +82,13 @@ enum Command {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Fetch Proton Mail Bridge's certificate, show its fingerprint and save
+    /// it where `[email.proton] certificate` says (no model calls)
+    ProtonCert {
+        /// Save without asking (after checking the fingerprint another way).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Print the effective configuration
     Config,
 }
@@ -194,6 +201,7 @@ async fn main() -> Result<()> {
         Command::Usage { days } => usage(&config, days),
         Command::Audit { job, limit } => audit(&config, job.as_deref(), limit),
         Command::EmailCheck { user } => email_check(&config, user.as_deref()).await,
+        Command::ProtonCert { yes } => proton_cert(&config, yes).await,
         Command::Config => {
             print!("{}", toml::to_string_pretty(&config)?);
             Ok(())
@@ -282,10 +290,65 @@ fn warn_legacy_setup(config: &Config) {
     }
 }
 
+/// Trust on first use, by the admin: Bridge makes its own certificate, so
+/// Jeeves fetches it once and from then on accepts only that one.
+async fn proton_cert(config: &Config, yes: bool) -> Result<()> {
+    let bridge =
+        config.email.proton.as_ref().context(
+            "add an [email.proton] section to jeeves.toml first (host, port, certificate)",
+        )?;
+    let der = jeeves_email::providers::fetch_bridge_certificate(
+        &bridge.host,
+        bridge.port,
+        bridge.security,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "reaching Proton Mail Bridge at {}:{}",
+            bridge.host, bridge.port
+        )
+    })?;
+    println!(
+        "Proton Mail Bridge at {}:{} offers a certificate with SHA-256 fingerprint\n  {}",
+        bridge.host,
+        bridge.port,
+        jeeves_email::tls::fingerprint(&der)
+    );
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!("not saved: run it in a terminal to confirm, or pass --yes");
+        }
+        print!("Is this Bridge's certificate? Save it [y/N] ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !answer.trim().eq_ignore_ascii_case("y") {
+            println!("Not saved.");
+            return Ok(());
+        }
+    }
+    if let Some(dir) = bridge
+        .certificate
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&bridge.certificate, jeeves_email::tls::der_to_pem(&der))
+        .with_context(|| format!("writing {}", bridge.certificate.display()))?;
+    println!(
+        "Saved to {}. Users can now add Proton accounts on their Settings page.",
+        bridge.certificate.display()
+    );
+    Ok(())
+}
+
 async fn email_check(config: &Config, user: Option<&str>) -> Result<()> {
     let store = Arc::new(open_store(config)?);
     let user = users::pick_user(&store, user)?;
-    let creds = secrets(&store)?.load(&user.id)?.email;
+    let secrets = secrets(&store)?;
+    let creds = secrets.load(&user.id)?.email;
     if creds.is_empty() {
         println!(
             "{} has no email accounts (add them on the Settings page).",
@@ -295,7 +358,15 @@ async fn email_check(config: &Config, user: Option<&str>) -> Result<()> {
     }
     let mut failed = false;
     for c in &creds {
-        let account = jeeves_email::ImapAccount::new(users::email_account(c), c.password.clone());
+        let account = match users::imap_account(config, c, Some((secrets.clone(), user.id.clone())))
+        {
+            Ok(a) => a,
+            Err(e) => {
+                failed = true;
+                println!("{}: FAILED: {e:#}", c.name);
+                continue;
+            }
+        };
         match account.check().await {
             Ok(boxes) => {
                 for (mailbox, count) in boxes {
@@ -553,6 +624,7 @@ async fn serve(config: Config) -> Result<()> {
             store: store.clone(),
         })),
         limiter: Default::default(),
+        outlook_pending: Default::default(),
     });
     let web = jeeves_web::serve(web_state, &config.web.listen);
     eprintln!("jeeves: dashboard on http://{}", config.web.listen);

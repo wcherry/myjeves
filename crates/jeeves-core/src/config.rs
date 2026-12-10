@@ -414,6 +414,71 @@ pub struct EmailConfig {
     /// Characters of each message body given to the reader.
     pub body_chars: usize,
     pub accounts: Vec<EmailAccount>,
+    /// Proton Mail Bridge, set up by the admin; without it users can't add
+    /// Proton accounts.
+    pub proton: Option<ProtonBridge>,
+    /// The admin's Microsoft app registration; without it users can't add
+    /// Outlook accounts (Outlook.com IMAP only takes OAuth sign-in).
+    pub outlook: Option<OutlookApp>,
+}
+
+/// How to reach Proton Mail Bridge, which serves each signed-in Proton
+/// account over IMAP with a self-signed certificate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtonBridge {
+    /// e.g. "protonbridge" (the compose service) or "127.0.0.1".
+    pub host: String,
+    #[serde(default = "default_bridge_port")]
+    pub port: u16,
+    /// Bridge's default is STARTTLS.
+    #[serde(default = "starttls")]
+    pub security: ImapSecurity,
+    /// Bridge's certificate (PEM): the only one Jeeves accepts from it.
+    /// `jeeves proton-cert` fetches and saves it.
+    pub certificate: std::path::PathBuf,
+}
+
+fn default_bridge_port() -> u16 {
+    1143
+}
+
+fn starttls() -> ImapSecurity {
+    ImapSecurity::Starttls
+}
+
+/// A Microsoft Entra app registration (public client, device code flow,
+/// delegated `IMAP.AccessAsUser.All`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutlookApp {
+    pub client_id: String,
+    /// "consumers" (Outlook.com, Hotmail, Live), "common" (work accounts
+    /// too) or a tenant id.
+    #[serde(default = "default_tenant")]
+    pub tenant: String,
+    /// The sign-in service; tests point it at a fake.
+    #[serde(default = "default_authority")]
+    pub authority: String,
+}
+
+fn default_tenant() -> String {
+    "consumers".into()
+}
+
+fn default_authority() -> String {
+    "https://login.microsoftonline.com".into()
+}
+
+/// How an IMAP connection is encrypted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImapSecurity {
+    /// TLS from the start (port 993).
+    #[default]
+    Tls,
+    /// Plain, then STARTTLS before logging in (port 143, Proton Bridge).
+    Starttls,
 }
 
 impl Default for EmailConfig {
@@ -424,6 +489,8 @@ impl Default for EmailConfig {
             max_days: 31,
             body_chars: 3000,
             accounts: Vec::new(),
+            proton: None,
+            outlook: None,
         }
     }
 }
@@ -433,10 +500,12 @@ impl Default for EmailConfig {
 pub struct EmailAccount {
     /// Short name the user and the model use, e.g. "gmail".
     pub name: String,
-    /// IMAP server, e.g. "imap.gmail.com". Implicit TLS only.
+    /// IMAP server, e.g. "imap.gmail.com".
     pub host: String,
     #[serde(default = "default_imap_port")]
     pub port: u16,
+    #[serde(default)]
+    pub security: ImapSecurity,
     pub username: String,
     /// Environment variable with the (app) password.
     pub password_env: String,

@@ -48,7 +48,25 @@ services:
     volumes:
       - piper-data:/data
 
+  # Proton Mail Bridge, only for Proton email accounts (needs a paid Proton
+  # plan). Off unless started with the "proton" profile. It holds mailboxes
+  # decrypted, so it publishes no ports: only Jeeves reaches it, on this
+  # compose network. shenxn/protonmail-bridge is a community image that wraps
+  # Proton's own Bridge; read it before trusting it with your mail, or build
+  # Proton's Bridge yourself. Setup (README → Email → Proton):
+  #   docker compose run --rm protonmail-bridge init   # then: login, info, exit
+  #   docker compose --profile proton up -d
+  #   docker compose exec jeeves jeeves proton-cert
+  protonmail-bridge:
+    image: shenxn/protonmail-bridge
+    container_name: protonmail-bridge
+    restart: unless-stopped
+    profiles: [proton]
+    volumes:
+      - protonmail-data:/root
+
 volumes:
+  protonmail-data:
   jeeves-data:
   whisper-data:
   piper-data:

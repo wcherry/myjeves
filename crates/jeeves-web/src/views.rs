@@ -43,6 +43,10 @@ pre { white-space:pre-wrap; word-break:break-word; background:var(--card); paddi
 label { display:block; margin:.6rem 0 .2rem; font-size:.92rem; }
 .ok { color:var(--ok); }
 .stats { display:flex; gap:1.5rem; flex-wrap:wrap; } .stats div b { display:block; font-size:1.2rem; }
+/* Email providers: the dropdown shows one provider's form, without script. */
+.providers form.provider { display:none; margin-top:.6rem; }
+.providers:has(option[value="gmail"]:checked) .p-gmail, .providers:has(option[value="outlook"]:checked) .p-outlook, .providers:has(option[value="yahoo"]:checked) .p-yahoo, .providers:has(option[value="proton"]:checked) .p-proton, .providers:has(option[value="other"]:checked) .p-other { display:block; }
+code.big { font-size:1.15rem; letter-spacing:.08em; }
 "#;
 
 /// The only script on the dashboard, allowed by its hash in the
@@ -633,6 +637,7 @@ pub fn settings(
     secrets: Option<&jeeves_core::UserSecrets>,
     prefs: &jeeves_core::UserPrefs,
     ha_allowed: bool,
+    email: &EmailChoices<'_>,
     note: Option<(bool, &str)>,
 ) -> Markup {
     let loc = prefs.location.clone().unwrap_or_default();
@@ -710,52 +715,184 @@ pub fn settings(
                         } }
                     }
                     h2 { "Email (read-only)" }
-                    @if s.email.is_empty() {
-                        p.muted { "No accounts. Jeeves reads mail to answer questions like “any deliveries today?”; it can't send, move or delete anything." }
-                    } @else {
-                        table {
-                            thead { tr { th { "Name" } th { "Server" } th { "Account" } th { "Mailboxes" } th {} } }
-                            tbody {
-                                @for a in &s.email {
-                                    tr {
-                                        td { (a.name) }
-                                        td.muted { (a.host) ":" (a.port) }
-                                        td { (a.username) }
-                                        td.muted { (a.mailboxes.join(", ")) }
-                                        td.actions {
-                                            form.inline method="post" action={ "/settings/email/" (a.name) "/remove" } {
-                                                button.secondary type="submit" { "Remove" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    form.card method="post" action="/settings/email" autocomplete="off" {
-                        p.hint {
-                            "Gmail: turn on 2-Step Verification, make an app password at "
-                            a href="https://myaccount.google.com/apppasswords" { "myaccount.google.com/apppasswords" }
-                            ", server imap.gmail.com. Use mailbox " code { "[Gmail]/All Mail" } " if you archive mail."
-                        }
-                        div.row {
-                            input type="text" name="name" placeholder="name, e.g. gmail" maxlength="32" autocapitalize="none" required;
-                            input type="text" name="host" placeholder="imap.gmail.com" required;
-                            input type="text" name="port" placeholder="993" inputmode="numeric" style="max-width:6rem";
-                        }
-                        div.row {
-                            input type="text" name="username" placeholder="you@gmail.com" autocomplete="off" required;
-                            input type="password" name="password" placeholder="app password" autocomplete="off" required;
-                        }
-                        div.row {
-                            input type="text" name="mailboxes" placeholder="mailboxes (default INBOX), comma-separated";
-                            button type="submit" { "Add account" }
-                        }
-                    }
+                    (email_section(&s.email, email))
                 }
             }
         },
     )
+}
+
+/// What the email part of Settings offers this server's users.
+pub struct EmailChoices<'a> {
+    /// Why Proton can't be added here, if it can't.
+    pub proton_unavailable: Option<&'a str>,
+    pub outlook_unavailable: Option<&'a str>,
+    /// A Microsoft sign-in waiting for the user: (account name, address,
+    /// code, where to enter it).
+    pub outlook_pending: Option<(&'a str, &'a str, &'a str, &'a str)>,
+    /// The provider to show open (after a failed attempt).
+    pub selected: Option<&'a str>,
+}
+
+const PROVIDERS: [(&str, &str); 5] = [
+    ("gmail", "Gmail"),
+    ("outlook", "Outlook.com / Hotmail"),
+    ("yahoo", "Yahoo Mail"),
+    ("proton", "Proton Mail"),
+    ("other", "Other (IMAP)"),
+];
+
+fn provider_label(id: &str) -> &'static str {
+    PROVIDERS
+        .iter()
+        .find(|(p, _)| *p == id)
+        .map_or("Other (IMAP)", |(_, l)| l)
+}
+
+fn name_and_mailboxes(provider: &str, mailbox_hint: &str) -> Markup {
+    html! {
+        div.row {
+            input type="text" name="name" placeholder={ "name, e.g. " (provider) } maxlength="32" autocapitalize="none";
+            input type="text" name="mailboxes" placeholder=(mailbox_hint);
+        }
+    }
+}
+
+fn email_section(accounts: &[jeeves_core::EmailCreds], choices: &EmailChoices<'_>) -> Markup {
+    html! {
+        @if accounts.is_empty() {
+            p.muted { "No accounts. Jeeves reads mail to answer questions like “any deliveries today?”; it can't send, move or delete anything." }
+        } @else {
+            table {
+                thead { tr { th { "Name" } th { "Provider" } th { "Account" } th { "Mailboxes" } th {} } }
+                tbody {
+                    @for a in accounts {
+                        tr {
+                            td { (a.name) }
+                            td.muted { (provider_label(&a.provider)) }
+                            td { (a.username) }
+                            td.muted { (a.mailboxes.join(", ")) }
+                            td.actions {
+                                form.inline method="post" action={ "/settings/email/" (a.name) "/remove" } {
+                                    button.secondary type="submit" { "Remove" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        @if let Some((name, address, code, uri)) = choices.outlook_pending {
+            div.card.confirm {
+                b { "Sign in to Microsoft for " (name) }
+                p {
+                    "Open " a href=(uri) target="_blank" rel="noopener noreferrer" { (uri) }
+                    ", enter the code " code.big { (code) } ", sign in as " b { (address) }
+                    " and accept. Jeeves only asks to read mail."
+                }
+                div.row {
+                    form.inline method="post" action="/settings/email/outlook/finish" {
+                        button type="submit" { "I've signed in" }
+                    }
+                    form.inline method="post" action="/settings/email/outlook/cancel" {
+                        " " button.secondary type="submit" { "Cancel" }
+                    }
+                }
+            }
+        }
+        div.card.providers {
+            label for="e_provider" { "Add an account" }
+            select #e_provider {
+                option value="" selected[choices.selected.is_none()] { "Choose your email provider…" }
+                @for (id, label) in PROVIDERS {
+                    option value=(id) selected[choices.selected == Some(id)] { (label) }
+                }
+            }
+            form.provider.p-gmail method="post" action="/settings/email" autocomplete="off" {
+                input type="hidden" name="provider" value="gmail";
+                p.hint {
+                    "Turn on 2-Step Verification in your Google account, then make an app password at "
+                    a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" { "myaccount.google.com/apppasswords" }
+                    " and paste it below (the spaces don't matter). If you archive mail, add the mailbox "
+                    code { "[Gmail]/All Mail" } "."
+                }
+                div.row {
+                    input type="email" name="username" placeholder="you@gmail.com" autocomplete="off" required;
+                    input type="password" name="password" placeholder="app password" autocomplete="off" required;
+                }
+                (name_and_mailboxes("gmail", "mailboxes (default INBOX)"))
+                div.row { button type="submit" { "Add Gmail" } }
+            }
+            form.provider.p-outlook method="post" action="/settings/email/outlook/start" autocomplete="off" {
+                @if let Some(why) = choices.outlook_unavailable {
+                    p.error { (why) }
+                } @else {
+                    p.hint {
+                        "For outlook.com, hotmail.com and live.com addresses. Microsoft no longer takes app passwords, so you sign in with Microsoft instead: "
+                        "Jeeves shows a code, you enter it at microsoft.com/devicelogin and allow reading mail. Jeeves never sees your password."
+                    }
+                    div.row {
+                        input type="email" name="username" placeholder="you@outlook.com" autocomplete="off" required;
+                    }
+                    (name_and_mailboxes("outlook", "mailboxes (default INBOX)"))
+                    div.row { button type="submit" { "Sign in with Microsoft" } }
+                }
+            }
+            form.provider.p-yahoo method="post" action="/settings/email" autocomplete="off" {
+                input type="hidden" name="provider" value="yahoo";
+                p.hint {
+                    "In Yahoo, open "
+                    a href="https://login.yahoo.com/account/security" target="_blank" rel="noopener noreferrer" { "Account security" }
+                    ", choose " b { "Generate app password" } ", name it Jeeves, and paste the password below."
+                }
+                div.row {
+                    input type="email" name="username" placeholder="you@yahoo.com" autocomplete="off" required;
+                    input type="password" name="password" placeholder="app password" autocomplete="off" required;
+                }
+                (name_and_mailboxes("yahoo", "mailboxes (default INBOX)"))
+                div.row { button type="submit" { "Add Yahoo" } }
+            }
+            form.provider.p-proton method="post" action="/settings/email" autocomplete="off" {
+                @if let Some(why) = choices.proton_unavailable {
+                    p.error { (why) }
+                } @else {
+                    input type="hidden" name="provider" value="proton";
+                    p.hint {
+                        "Proton mail is reached through Proton Mail Bridge on the Jeeves server (it needs a paid Proton plan). "
+                        "Ask the admin to add your Proton account to Bridge; you type your Proton password into Bridge yourself. "
+                        "Bridge then shows a " b { "Bridge password" } " for your address: enter that here, not your Proton password."
+                    }
+                    div.row {
+                        input type="email" name="username" placeholder="you@proton.me" autocomplete="off" required;
+                        input type="password" name="password" placeholder="Bridge password" autocomplete="off" required;
+                    }
+                    (name_and_mailboxes("proton", "mailboxes (default INBOX)"))
+                    div.row { button type="submit" { "Add Proton" } }
+                }
+            }
+            form.provider.p-other method="post" action="/settings/email" autocomplete="off" {
+                input type="hidden" name="provider" value="other";
+                p.hint { "Any IMAP server. Use an app password if your provider offers them." }
+                div.row {
+                    input type="text" name="host" placeholder="imap.example.com" required;
+                    input type="text" name="port" placeholder="993" inputmode="numeric" style="max-width:6rem";
+                    select name="security" {
+                        option value="tls" { "TLS (port 993)" }
+                        option value="starttls" { "STARTTLS (port 143)" }
+                    }
+                }
+                div.row {
+                    input type="text" name="username" placeholder="username" autocomplete="off" required;
+                    input type="password" name="password" placeholder="password" autocomplete="off" required;
+                }
+                div.row {
+                    input type="text" name="name" placeholder="name, e.g. work" maxlength="32" autocapitalize="none" required;
+                    input type="text" name="mailboxes" placeholder="mailboxes (default INBOX), comma-separated";
+                }
+                div.row { button type="submit" { "Add account" } }
+            }
+        }
+    }
 }
 
 // ---- admin ----

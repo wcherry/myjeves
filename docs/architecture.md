@@ -284,6 +284,14 @@ One chat or voice request goes through the router and then the agent loop with t
 - Reading: `neutrino_drive_list` (folder contents; names are plain on the server) and `neutrino_drive_read` (text files only, 2 MB download and 60k characters at most). The content key is the token's own copy from `GET /files/{id}/key`; a missing copy tells the user to use the shield action in Neutrino. Both are `reads_private_data`, so research jobs and watchers don't get them, and the router sends questions about saved documents to interactive.
 - A notifier (`jeeves/src/reports.rs`) saves each completed research job's report as `<date> <title>.md` and records the result in the job's audit. `neutrino_save_document` saves on request (reversible write; only registered when Drive is set up).
 
+### Email providers (as built)
+
+- Settings has a provider dropdown (Gmail, Outlook, Yahoo, Proton, Other). The page's CSP allows no new script, so CSS `:has(option:checked)` shows one form per provider. Each provider posts its own fields; Gmail, Yahoo and Outlook fill in their servers.
+- `EmailCreds` gained `provider`, `security` (TLS or STARTTLS) and `oauth_refresh`. Accounts from before count as Other.
+- Proton: through Proton Mail Bridge (`[email.proton]`, compose profile `proton`). Bridge's certificate is self-made, so `jeeves proton-cert` fetches it once (the admin checks the fingerprint) and the connection then accepts only that certificate (`jeeves-email::tls`, a pinning verifier that still checks the handshake signature). Host and port come from the config at each use.
+- Outlook: Outlook.com IMAP takes only OAuth since September 2024. `[email.outlook]` holds the admin's Entra app (public client). Settings runs the device code flow (the device code stays in server memory, keyed by user, at most 30 minutes); Jeeves stores the refresh token encrypted, trades it for an access token before connecting (XOAUTH2) and stores replacements Microsoft hands back.
+- Without the admin's section, Proton and Outlook say "contact the admin" and the server refuses them. Proton also needs the saved certificate.
+
 ## 10. Open questions
 
 1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.

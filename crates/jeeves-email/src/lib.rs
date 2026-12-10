@@ -7,8 +7,13 @@
 //! instructions hidden in a message can't call tools.
 
 pub mod imap;
+pub mod oauth;
 pub mod parse;
+pub mod providers;
+pub mod tls;
 
+#[cfg(test)]
+mod connect_tests;
 #[cfg(test)]
 mod tests;
 
@@ -23,7 +28,7 @@ use jeeves_llm::{LlmBackend, Message, MessagesRequest, StopReason, text_of};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub use imap::{ImapAccount, MailSource, Query, RawMail};
+pub use imap::{Auth, ImapAccount, MailSource, OnNewRefresh, OutlookAuth, Query, RawMail};
 pub use parse::Mail;
 
 const READER_PROMPT: &str = "\
