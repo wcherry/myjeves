@@ -1202,6 +1202,7 @@ async fn settings_page(
 
 #[derive(Deserialize)]
 struct NeutrinoForm {
+    #[serde(default)]
     url: String,
     token: String,
 }
@@ -1314,9 +1315,29 @@ async fn save_neutrino(
     Extension(user): Extension<CurrentUser>,
     Form(form): Form<NeutrinoForm>,
 ) -> Response {
-    let creds = NeutrinoCreds {
-        url: form.url.trim().trim_end_matches('/').to_string(),
-        token: form.token.trim().to_string(),
+    // A connection string from Neutrino carries the address, the token and,
+    // for Drive, the folder and agent key.
+    let creds = if form
+        .token
+        .trim()
+        .starts_with(jeeves_neutrino::drive::CONNECTION_PREFIX)
+    {
+        match jeeves_neutrino::drive::parse_connection(form.token.trim()) {
+            Ok(c) => NeutrinoCreds {
+                url: c.url,
+                token: c.token,
+                drive: c.drive,
+            },
+            Err(e) => {
+                return settings_view(&state, &user, Some((false, format!("Not saved: {e:#}"))));
+            }
+        }
+    } else {
+        NeutrinoCreds {
+            url: form.url.trim().trim_end_matches('/').to_string(),
+            token: form.token.trim().to_string(),
+            drive: None,
+        }
     };
     if !(creds.url.starts_with("https://") || creds.url.starts_with("http://"))
         || creds.token.is_empty()
@@ -1326,7 +1347,7 @@ async fn save_neutrino(
             &user,
             Some((
                 false,
-                "Give the Neutrino address (https://…) and a token.".into(),
+                "Give a connection string, or the Neutrino address (https://…) and a token.".into(),
             )),
         );
     }

@@ -26,10 +26,26 @@ pub struct UserSecrets {
     pub email: Vec<EmailCreds>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NeutrinoCreds {
     pub url: String,
     pub token: String,
+    /// The Drive folder reports are saved to, and the token's agent key
+    /// (from a connection string); `None` without Drive access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<DriveAccess>,
+}
+
+/// Where in Neutrino Drive Jeeves writes, and the X25519 key pair Drive
+/// files are sealed to for it (the token's agent key, `pat:{id}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DriveAccess {
+    pub folder_id: String,
+    pub key_subject: String,
+    /// base64url, 32 bytes.
+    pub public_key: String,
+    /// base64url, 32 bytes.
+    pub secret_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,6 +215,7 @@ mod tests {
             x.neutrino = Some(NeutrinoCreds {
                 url: "https://n.example".into(),
                 token: "ntp_secret".into(),
+                drive: None,
             })
         })
         .unwrap();

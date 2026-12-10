@@ -82,7 +82,8 @@ impl UserTools {
                 self.store.clone(),
                 &self.config.neutrino,
                 &user.id,
-            );
+            )
+            .with_drive(n.drive.clone());
             jeeves_neutrino::register(&mut tools, Arc::new(neutrino))?;
         }
         if !secrets.email.is_empty() {
@@ -153,14 +154,33 @@ impl jeeves_web::SettingsCheck for Checker {
     async fn neutrino(&self, creds: &NeutrinoCreds) -> Result<String> {
         let client = jeeves_neutrino::NeutrinoClient::new(&creds.url, &creds.token)?;
         let n =
-            jeeves_neutrino::Neutrino::new(client, self.store.clone(), &self.config.neutrino, "");
-        let calendars = n.calendars().await?;
-        let lists = n.task_lists().await?;
-        Ok(format!(
-            "{} calendar(s), {} task list(s)",
-            calendars.len(),
-            lists.len()
-        ))
+            jeeves_neutrino::Neutrino::new(client, self.store.clone(), &self.config.neutrino, "")
+                .with_drive(creds.drive.clone());
+        // A token may have only some areas: report what it reaches, fail
+        // only when it reaches nothing.
+        let mut parts = Vec::new();
+        let mut errors = Vec::new();
+        match n.calendars().await {
+            Ok(c) => parts.push(format!("{} calendar(s)", c.len())),
+            Err(e) => errors.push(e),
+        }
+        match n.task_lists().await {
+            Ok(l) => parts.push(format!("{} task list(s)", l.len())),
+            Err(e) => errors.push(e),
+        }
+        if n.has_drive() {
+            n.check_drive()
+                .await
+                .context("the token can't write to its Drive folder")?;
+            parts.push("reports saved to its Drive folder".into());
+        }
+        if parts.is_empty() {
+            return Err(errors
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| anyhow::anyhow!("the token reaches nothing")));
+        }
+        Ok(parts.join(", "))
     }
 
     async fn email(&self, creds: &EmailCreds) -> Result<String> {
@@ -254,7 +274,11 @@ pub fn import_env(config: &Config, secrets: &Secrets, user: &UserRow) -> Result<
     ) {
         (Some(url), Some(token)) => {
             done.push(format!("Neutrino ({url})"));
-            Some(NeutrinoCreds { url, token })
+            Some(NeutrinoCreds {
+                url,
+                token,
+                drive: None,
+            })
         }
         _ => None,
     };

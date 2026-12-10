@@ -277,6 +277,12 @@ One chat or voice request goes through the router and then the agent loop with t
 - **Firing** (`RuleRunner`): re-reads the rule (paused or deleted: skip), checks the account is active with HA access, then the cooldown (at least 1 minute; a Kasa light was seen reporting on/off/on within a second; at least 5 for agent rules). Notify rules send `Notice::RuleFired` → push (thread `rules`; quiet hours apply). Agent rules start an interactive job with source `rule`, conversation `rule:<id>` (the last 3 firings as history), capped by `rules.max_agent_runs_per_day`; their result is always pushed.
 - **Verified live** against the real HA (no model calls): a notify rule on the test light fired within about 1 s of the light turning on.
 
+### Neutrino Drive reports (as built)
+
+- A Neutrino token's "created" panel offers a connection string: `ntpc1_` + base64url JSON `{v:1, api, token, keySubject?, publicKey?, secretKey?, folders:[{id, permissions}]}`. Settings accepts it in the token field and stores the folder with `drive:write` and the agent key in the encrypted `NeutrinoCreds.drive`. A plain `ntp_` token still works for calendar and tasks.
+- `jeeves-neutrino::drive` writes as Neutrino's clients do: a fresh file key, content as NEB1 alg 0x01 (1 MiB secretstream chunks, the header prefix as associated data), metadata as v0 secretstream, the key sealed to the folder owner in the upload, to the agent key with `PUT /files/{id}/key`, and to links and other agents from `key-recipients` with `/key/share`. Pure Rust (crypto_box, crypto_secretstream), checked against Neutrino's libsodium vectors.
+- A notifier (`jeeves/src/reports.rs`) saves each completed research job's report as `<date> <title>.md` and records the result in the job's audit. `neutrino_save_document` saves on request (reversible write; only registered when Drive is set up).
+
 ## 10. Open questions
 
 1. ~~**Matrix homeserver.**~~ Dropped: no chat app in the MVP; push comes with the mobile app.

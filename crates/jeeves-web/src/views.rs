@@ -684,22 +684,27 @@ pub fn settings(
                     p.error { "The server has no key for storing credentials yet (" code { "JEEVES_SECRET_KEY" } "). Ask the admin." }
                 }
                 Some(s) => {
-                    h2 { "Neutrino (calendar, tasks, reminders)" }
+                    h2 { "Neutrino (calendar, tasks, reminders, reports)" }
                     @if let Some(n) = &s.neutrino {
                         div.card {
                             "Connected to " b { (n.url) } " with a token."
+                            @if n.drive.is_some() { " Research reports are saved to its Drive folder." }
                             form.inline method="post" action="/settings/neutrino/remove" {
                                 " " button.secondary type="submit" { "Remove" }
                             }
                         }
                     }
                     form.card method="post" action="/settings/neutrino" autocomplete="off" {
-                        p.hint { "In Neutrino: Settings → Security → Access tokens. Give it calendar and tasks read and write." }
-                        label for="n_url" { "Address" }
-                        input #n_url type="text" name="url" placeholder="https://www.getneutrino.app" required
+                        p.hint {
+                            "In Neutrino: Settings → Security → Access tokens → New token. Give it calendar and tasks read & write, "
+                            "and Drive read & write on a folder for reports (let Neutrino make the key). "
+                            "Then copy the " b { "Connection string" } " and paste it below; the address can stay empty."
+                        }
+                        label for="n_token" { "Connection string or token" }
+                        input #n_token type="password" name="token" placeholder="ntpc1_… or ntp_…" autocomplete="off" required;
+                        label for="n_url" { "Address (only with a plain ntp_ token)" }
+                        input #n_url type="text" name="url" placeholder="https://www.getneutrino.app"
                             value=(s.neutrino.as_ref().map(|n| n.url.as_str()).unwrap_or(""));
-                        label for="n_token" { "Token" }
-                        input #n_token type="password" name="token" placeholder="ntp_…" autocomplete="off" required;
                         div.row { button type="submit" {
                             @if s.neutrino.is_some() { "Replace" } @else { "Connect" }
                         } }

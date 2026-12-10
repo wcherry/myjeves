@@ -53,6 +53,20 @@ impl NeutrinoClient {
         if let Some(body) = body {
             req = req.json(body);
         }
+        self.finish(&what, req).await
+    }
+
+    /// Sends a multipart form (Drive uploads).
+    pub async fn upload(&self, path: &str, form: reqwest::multipart::Form) -> Result<Value> {
+        let req = self
+            .http
+            .post(format!("{}{path}", self.api))
+            .bearer_auth(&self.token)
+            .multipart(form);
+        self.finish(&format!("POST {path}"), req).await
+    }
+
+    async fn finish(&self, what: &str, req: reqwest::RequestBuilder) -> Result<Value> {
         let resp = req
             .send()
             .await

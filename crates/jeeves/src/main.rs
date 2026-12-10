@@ -14,6 +14,7 @@ use jeeves_core::{
 };
 use jeeves_llm::{ClaudeClient, ClientOptions};
 
+mod reports;
 mod users;
 
 #[derive(Parser)]
@@ -463,9 +464,17 @@ async fn serve(config: Config) -> Result<()> {
         Arc::new(DenyAll),
     )
     .with_tool_source(tools);
+    // Push notifications, and research reports saved to Neutrino Drive.
+    let mut notifiers: Vec<Arc<dyn jeeves_core::Notifier>> = Vec::new();
     if let Some(push) = &push {
-        agent = agent.with_notifier(push.clone());
+        notifiers.push(push.clone());
     }
+    notifiers.push(Arc::new(reports::ReportSaver(Arc::new(reports::Saver {
+        config: config.clone(),
+        store: store.clone(),
+        secrets: secrets.clone(),
+    }))));
+    agent = agent.with_notifier(Arc::new(reports::Fanout(notifiers)));
     let agent = Arc::new(agent);
     let dispatcher = |llm: Arc<dyn jeeves_llm::LlmBackend>| {
         Dispatcher::new(

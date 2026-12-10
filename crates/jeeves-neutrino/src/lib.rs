@@ -1,4 +1,5 @@
-//! Neutrino calendar, tasks and reminders as tools.
+//! Neutrino calendar, tasks and reminders as tools, and saving documents to
+//! a Drive folder (end-to-end encrypted, see `drive`).
 //!
 //! Policy: creating things, and changing or deleting what Jeeves created,
 //! is a reversible write. Changing or deleting the user's own items is
@@ -6,6 +7,7 @@
 //! with attendees are external-facing (confirm).
 
 pub mod client;
+pub mod drive;
 
 #[cfg(test)]
 mod tests;
@@ -17,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use jeeves_core::schedule::parse_local_datetime;
-use jeeves_core::{NeutrinoConfig, Store, Tool, ToolClass, ToolContext, ToolRegistry};
+use jeeves_core::{DriveAccess, NeutrinoConfig, Store, Tool, ToolClass, ToolContext, ToolRegistry};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 
@@ -34,6 +36,8 @@ pub struct Neutrino {
     /// The user whose Neutrino account this is.
     user_id: String,
     max_batch: usize,
+    /// The Drive folder and agent key, when the token has them.
+    drive: Option<DriveAccess>,
 }
 
 impl Neutrino {
@@ -48,7 +52,51 @@ impl Neutrino {
             store,
             user_id: user_id.to_string(),
             max_batch: config.max_batch,
+            drive: None,
         }
+    }
+
+    /// Lets it save documents to this Drive folder.
+    pub fn with_drive(mut self, drive: Option<DriveAccess>) -> Self {
+        self.drive = drive;
+        self
+    }
+
+    pub fn has_drive(&self) -> bool {
+        self.drive.is_some()
+    }
+
+    /// Checks the token can write to its Drive folder.
+    pub async fn check_drive(&self) -> Result<()> {
+        let access = self.drive.as_ref().context("no Drive folder set up")?;
+        drive::Drive::new(&self.client, access).check().await
+    }
+
+    /// Saves a Markdown document as "<date> <title>.md" in the Drive folder.
+    pub async fn save_document(
+        &self,
+        title: &str,
+        markdown: &str,
+        job_id: Option<&str>,
+    ) -> Result<drive::SavedFile> {
+        let access = self.drive.as_ref().context(
+            "Neutrino Drive isn't set up: in Jeeves Settings, connect Neutrino with a connection \
+             string from a token that has Drive \"read & write\" on a folder",
+        )?;
+        let name = drive::file_name(
+            &format!("{} {}", Local::now().format("%Y-%m-%d"), title.trim()),
+            "md",
+        );
+        let saved = drive::Drive::new(&self.client, access)
+            .save(&name, "text/markdown", markdown.as_bytes())
+            .await?;
+        if let Err(e) =
+            self.store
+                .record_created(&self.user_id, SYSTEM, "drive_file", &saved.id, job_id)
+        {
+            tracing::error!(error = %format!("{e:#}"), "could not record created item");
+        }
+        Ok(saved)
     }
 
     /// `None` when neither environment variable is set.
@@ -231,6 +279,9 @@ pub fn register(registry: &mut ToolRegistry, n: Arc<Neutrino>) -> Result<()> {
     registry.register(Arc::new(DeleteTasks(n.clone())))?;
     registry.register(Arc::new(ListReminders(n.clone())))?;
     registry.register(Arc::new(SaveReminder(n.clone())))?;
+    if n.has_drive() {
+        registry.register(Arc::new(SaveDocument(n.clone())))?;
+    }
     registry.register(Arc::new(DeleteReminder(n)))?;
     Ok(())
 }
@@ -1090,5 +1141,50 @@ impl Tool for DeleteReminder {
             .await?;
         self.0.forget("reminder", id);
         Ok(json!({"ok": true, "deleted": id}).to_string())
+    }
+}
+
+pub struct SaveDocument(pub Arc<Neutrino>);
+
+#[async_trait]
+impl Tool for SaveDocument {
+    fn name(&self) -> &str {
+        "neutrino_save_document"
+    }
+
+    fn description(&self) -> &str {
+        "Save a document to the user's Neutrino Drive (their Jeeves folder), end-to-end encrypted, \
+         as Markdown named \"<today's date> <title>.md\". Research reports are saved there \
+         automatically; use this when the user asks to save something else (\"save that to \
+         Neutrino\", a plan, a list, notes). Write the whole document, not a summary of it."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Short title; becomes the file name."},
+                "content": {"type": "string", "description": "The document, in Markdown."}
+            },
+            "required": ["title", "content"],
+            "additionalProperties": false
+        })
+    }
+
+    fn class(&self) -> ToolClass {
+        ToolClass::ReversibleWrite
+    }
+
+    async fn call(&self, input: Value, ctx: &ToolContext) -> Result<String> {
+        let title = str_in(&input, "title").context("title is required")?;
+        let content = str_in(&input, "content").context("content is required")?;
+        if content.len() > 2_000_000 {
+            bail!("the document is too long (2 MB at most)");
+        }
+        let saved = self
+            .0
+            .save_document(title, content, Some(&ctx.job_id))
+            .await?;
+        Ok(json!({"ok": true, "saved": saved.name, "file_id": saved.id}).to_string())
     }
 }

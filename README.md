@@ -19,7 +19,7 @@ What exists so far:
   - Dispatcher: routes a request, adds conversation history, and starts the job (shared by every interface)
   - Chat service for chat channels (confirmations by reaction or yes/no reply)
 - **`jeeves-ha`**: Home Assistant tools: find entities, read state, call services, and create `jeeves_` automations. Every call is classified (lights and scenes run; locks, alarms, garage doors and your `confirm_entities` ask first).
-- **`jeeves-neutrino`**: Neutrino calendar, tasks and reminders over its REST API with a scoped personal access token. Creating things and changing Jeeves's own items just happens; changing or deleting your own items asks first (ticking things done doesn't), and so do events with attendees.
+- **`jeeves-neutrino`**: Neutrino calendar, tasks and reminders over its REST API with a scoped personal access token, and research reports saved to Neutrino Drive, end-to-end encrypted. Creating things and changing Jeeves's own items just happens; changing or deleting your own items asks first (ticking things done doesn't), and so do events with attendees.
 - **`jeeves-email`**: questions about your email over read-only IMAP (several accounts). A tool-less reader model answers from the mail, so the assistant never sees message text.
 - **`jeeves-web`**: the dashboard and HTTP API. Server-rendered pages with no JavaScript and a strict Content-Security-Policy; model output is rendered as sanitised Markdown.
 - **`jeeves-matrix`**: an optional Matrix channel (`matrix-sdk`, end-to-end encryption supported). Not part of the MVP.
@@ -76,6 +76,8 @@ Check the connection without the model: `cargo run -p jeeves-ha --example ha_pro
 ### Neutrino (calendar, tasks, reminders)
 
 In Neutrino, open Settings → Security → Access tokens and create a token for Jeeves. Give it `calendar:read` and `calendar:write` (reminders need calendar write) and `tasks:read` and `tasks:write`, on everything or on chosen calendars and lists. Enter the URL and token on your **Settings** page; Jeeves checks them before saving. (`cargo run -p jeeves-neutrino --example neutrino_probe` checks a token from `.env`.)
+
+**Reports in Neutrino Drive.** To have research reports saved to Neutrino, also give the token Drive **read & write** on a folder (for example a "Jeeves" folder) and let Neutrino make the agent key. The token's panel then offers a **Connection string** (`ntpc1_…`): paste that in the token field instead of the token, and leave the address empty. Every finished research report is saved there as `<date> <title>.md`, and "save that to Neutrino" saves anything else. Files are encrypted on the Jeeves server before upload, the same way Neutrino's own apps do it: you open them in Neutrino as usual, and Jeeves can open what it wrote. The connection string holds the token and the agent's secret key, so Jeeves stores it encrypted like the token. Each job's page shows whether its report was saved.
 
 Then: "what's on my calendar this week?", "add a dentist appointment Tuesday at 10", "remind me to call mum at 5", "add milk to Groceries". Plans take two steps: ask for the plan (a research job), then "add it to my Hold'em plan list". The second, interactive step writes dated tasks with reminders, and they show up on your phone. Tokens can't create lists or calendars: make the list in Neutrino first, or Jeeves uses the inbox (which needs `tasks:write` on all lists).
 

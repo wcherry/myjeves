@@ -36,7 +36,7 @@ pub use rules::{
 };
 pub use schedule::{NewSchedule, SchedulePatch, ScheduleView, Schedules, Spec, SunEvent, SunTimes};
 pub use scheduler::Scheduler;
-pub use secrets::{EmailCreds, NeutrinoCreds, SecretBox, Secrets, UserSecrets};
+pub use secrets::{DriveAccess, EmailCreds, NeutrinoCreds, SecretBox, Secrets, UserSecrets};
 pub use store::{
     InviteRow, NewUser, PushDevice, RuleRow, ScheduleRow, Store, UserPrefs, UserRow, WatchItem,
 };

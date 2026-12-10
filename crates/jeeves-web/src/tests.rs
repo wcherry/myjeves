@@ -1217,6 +1217,7 @@ async fn the_admin_only_manages_accounts() {
             s.neutrino = Some(jeeves_core::NeutrinoCreds {
                 url: "https://n.example".into(),
                 token: "ntp_TOPSECRET".into(),
+                drive: None,
             })
         })
         .unwrap();

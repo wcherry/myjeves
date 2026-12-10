@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 jeeves-core.workspace = true
+jeeves-neutrino.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum = "0.8"
