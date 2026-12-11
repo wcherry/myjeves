@@ -5,6 +5,8 @@ enum APIError: Error, LocalizedError, Equatable {
     case notFound(String)
     case server(Int, String)
     case offline(String)
+    /// No reply within the request's timeout.
+    case timedOut
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +15,7 @@ enum APIError: Error, LocalizedError, Equatable {
         case .notFound(let text): text
         case .server(let code, let text): "The server said \(code): \(text)"
         case .offline(let text): "Can't reach Jeeves: \(text)"
+        case .timedOut: "Jeeves didn't answer in time."
         }
     }
 }
@@ -25,9 +28,19 @@ struct JeevesClient {
     /// The name `/api/ask` stores this app's history under (`api:ios`).
     static let conversation = "ios"
 
-    func ask(_ prompt: String) async throws -> StepReply {
+    /// `voice`: the answer will be read out, so ask for short plain speech.
+    func ask(_ prompt: String, voice: Bool = false) async throws -> StepReply {
         // The server waits up to `web.api_wait_secs` (60 s) for the answer.
-        try await send("POST", "/api/ask", body: ["prompt": prompt, "conversation": Self.conversation], timeout: 90)
+        var body: [String: Any] = ["prompt": prompt, "conversation": Self.conversation]
+        if voice { body["voice"] = true }
+        return try await send("POST", "/api/ask", body: body, timeout: 90)
+    }
+
+    /// A spoken request (Siri): short answers without Markdown, kept in its
+    /// own running conversation (`api:siri`).
+    func askAloud(_ prompt: String, timeout: TimeInterval) async throws -> StepReply {
+        try await send("POST", "/api/ask",
+                       body: ["prompt": prompt, "conversation": "siri", "voice": true], timeout: timeout)
     }
 
     /// Replies to a job (a coach check-in): the reply joins that job's
@@ -95,6 +108,8 @@ struct JeevesClient {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw APIError.timedOut
         } catch {
             throw APIError.offline(error.localizedDescription)
         }

@@ -151,7 +151,7 @@ If Jeeves needs your OK, the answer is `"status": "needs_confirmation"` with `"t
 
 ### iPhone app
 
-`ios/` is the Jeeves app: **Ask** (a conversation with Jeeves; research runs in the background), **Jobs** (everything Jeeves did, from any interface, with reports), **Approvals** (actions waiting for your OK) and **Settings**. Notifications arrive when background research or a scheduled job finishes, when a quick question takes longer than `push.interactive_after_secs`, and when Jeeves needs your OK; that one has **Allow** (needs Face ID) and **Decline** buttons right on the notification.
+`ios/` is the Jeeves app: **Ask** (a conversation with Jeeves; research runs in the background; tap the microphone to ask out loud: it sends when you stop talking and reads the answer back, recognising speech on the iPhone where the language allows), **Jobs** (everything Jeeves did, from any interface, with reports), **Approvals** (actions waiting for your OK) and **Settings**. Notifications arrive when background research or a scheduled job finishes, when a quick question takes longer than `push.interactive_after_secs`, and when Jeeves needs your OK; that one has **Allow** (needs Face ID) and **Decline** buttons right on the notification.
 
 Install it (Xcode 16 or later, [XcodeGen](https://github.com/yonaskolb/XcodeGen)):
 
@@ -176,19 +176,14 @@ Builds run from Xcode use Apple's sandbox push servers and TestFlight/App Store 
 
 Tests: `cd ios && xcodebuild test -project Jeeves.xcodeproj -scheme Jeeves -destination 'platform=iOS Simulator,name=iPhone 15 Pro'`. `JeevesUITests` drives the whole app (connect, ask, approve, a background report) against a running server when `TEST_RUNNER_JEEVES_E2E_URL` and `TEST_RUNNER_JEEVES_E2E_TOKEN` are set (and `TEST_RUNNER_JEEVES_E2E_SHOTS` to save screenshots). Point that server's `llm.base_url` at a scripted fake of the Messages API, not at Claude: the test sends fixed prompts ("Hello there", "Please schedule a morning digest" with `policy.reversible_write = "confirm"`, "Research a 3 day Malta trip").
 
-### Siri (Apple Shortcuts)
+### Siri
 
-Create a Shortcut named "Ask Jeeves":
+Built into the app: once it's connected, say **"Hey Siri, ask Jeeves"** (or "talk to Jeeves", "tell Jeeves"). Siri asks "What would you like?" and reads the answer out. Nothing to set up in the Shortcuts app; the request also appears there as the **Ask Jeeves** action.
 
-1. **Dictate Text**.
-2. **Get Contents of URL**: `http://<server>:8080/api/ask`, method POST, header `Authorization` = `Bearer <token>`, JSON body with `prompt` = Dictated Text and `voice` = true (Boolean; asks for short spoken answers without Markdown).
-3. **Get Dictionary Value** `status`; **If** it is `needs_confirmation`:
-   - **Speak Text** with the `text` value, then **Choose from Menu** with "Yes" and "No".
-   - Under Yes: **Get Contents of URL** `http://<server>:8080/api/confirmations/<confirmation.id>`, POST, the same header, JSON body `allow` = true (Boolean). Under No: the same with false.
-   - Use that result's `text` from here on.
-4. **Speak Text** with the `text` value.
-
-"Hey Siri, Ask Jeeves" then runs it. Away from home, use the server's Tailscale address.
+- Spoken requests get short answers without Markdown and share one running conversation, **Siri** on the dashboard, so "turn them up to 100%" follows "turn on the den lights".
+- Actions that need your OK: Siri asks "Allow it?" and you answer yes or no. On a locked iPhone it doesn't approve; unlock and use **Approvals**, as with the notification's Allow button.
+- Research starts in the background and arrives as a notification. A quick question that takes longer than 25 seconds is left to finish; the answer is in the app (and notified after `push.interactive_after_secs`).
+- Siri needs to reach the server: at home, or over Tailscale when away.
 
 ### Home Assistant Assist
 

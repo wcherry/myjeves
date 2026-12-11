@@ -157,3 +157,95 @@ final class PushTests: XCTestCase {
         XCTAssertNil(PushTarget(userInfo: [:]).jobID)
     }
 }
+
+final class SiriTests: XCTestCase {
+    private func reply(_ status: String, _ text: String, kind: String = "interactive",
+                       confirmation: UInt64? = nil) -> StepReply {
+        StepReply(jobID: "j", kind: kind, status: status, text: text,
+                  confirmation: confirmation.map { StepReply.PendingAction(id: $0) })
+    }
+
+    private final class Log: @unchecked Sendable {
+        var asked: [String] = []
+        var answers: [(UInt64, Bool)] = []
+    }
+
+    private func siri(_ first: Result<StepReply, Error>, then next: StepReply? = nil,
+                      saysYes: Bool = true, locked: Bool = false, log: Log = Log()) -> SiriAsk {
+        SiriAsk(
+            ask: { log.asked.append($0); return try first.get() },
+            answer: { log.answers.append(($0, $1)); return next! },
+            confirm: { _ in saysYes },
+            isLocked: { locked })
+    }
+
+    func testAnswersAreSpoken() async {
+        let log = Log()
+        let text = await siri(.success(reply("completed", "The den lights are on.")), log: log).run("  lights on ")
+        XCTAssertEqual(text, "The den lights are on.")
+        XCTAssertEqual(log.asked, ["lights on"])
+        let empty = await siri(.success(reply("completed", "x"))).run("   ")
+        XCTAssertEqual(empty, "I didn't catch that.")
+    }
+
+    func testActionsNeedAYes() async {
+        let ask = reply("needs_confirmation", "I need your OK to unlock the front door. Allow it?", confirmation: 7)
+        let log = Log()
+        let yes = await siri(.success(ask), then: reply("completed", "Unlocked."), log: log).run("unlock")
+        XCTAssertEqual(yes, "Unlocked.")
+        XCTAssertEqual(log.answers.map(\.0), [7])
+        XCTAssertEqual(log.answers.map(\.1), [true])
+
+        let noLog = Log()
+        let no = await siri(.success(ask), then: reply("completed", "OK, I left it locked."),
+                            saysYes: false, log: noLog).run("unlock")
+        XCTAssertEqual(no, "OK, I left it locked.")
+        XCTAssertEqual(noLog.answers.map(\.1), [false])
+    }
+
+    func testALockedPhoneDoesNotApprove() async {
+        let log = Log()
+        let text = await siri(.success(reply("needs_confirmation", "I need your OK to unlock the front door. Allow it?",
+                                             confirmation: 7)), locked: true, log: log).run("unlock")
+        XCTAssertEqual(text, "I need your OK to unlock the front door. Unlock your iPhone and approve it in Jeeves.")
+        XCTAssertTrue(log.answers.isEmpty, "left waiting, not declined")
+    }
+
+    func testLongWorkAndProblems() async {
+        let research = await siri(.success(reply("running", "Started “x”.", kind: "research"))).run("research x")
+        XCTAssertEqual(research, "I've started on that. You'll get a notification when it's ready.")
+        let slow = await siri(.failure(APIError.timedOut)).run("hi")
+        XCTAssertEqual(slow, "Still working on it. You'll find the answer in the Jeeves app.")
+        let away = await siri(.failure(APIError.offline("x"))).run("hi")
+        XCTAssertTrue(away.contains("home network"))
+        let revoked = await siri(.failure(APIError.unauthorized)).run("hi")
+        XCTAssertTrue(revoked.contains("connect it again"))
+    }
+
+    func testDecodesTheConfirmation() throws {
+        let reply = try JSONDecoder().decode(StepReply.self, from: Data(
+            #"{"job_id":"j","kind":"interactive","status":"needs_confirmation","text":"t","confirmation":{"id":4,"tool":"x","class":"confirm","summary":"unlock"}}"#.utf8))
+        XCTAssertEqual(reply.confirmation, StepReply.PendingAction(id: 4, summary: "unlock"))
+        XCTAssertTrue(reply.needsConfirmation)
+    }
+}
+
+final class VoiceTests: XCTestCase {
+    func testMarkdownIsNotReadOut() {
+        XCTAssertEqual(Voice.speakable("**Den lights** are on."), "Den lights are on.")
+        XCTAssertEqual(Voice.speakable("## Today\n- Meetup at 6:30\n- *Bring* snacks"), "Today\nMeetup at 6:30\nBring snacks")
+        XCTAssertEqual(Voice.speakable("See [the forecast](https://x.example/w) for 5 * 3."), "See the forecast for 5 * 3.")
+        XCTAssertEqual(Voice.speakable("Details: https://x.example/a"), "Details:")
+    }
+
+    func testWhatIsSaidForAReply() {
+        let research = StepReply(jobID: "j", kind: "research", status: "running", text: "Started “x”.")
+        XCTAssertEqual(Voice.spoken(research), "I've started on that. You'll get a notification when it's ready.")
+        let slow = StepReply(jobID: "j", kind: "interactive", status: "running", text: "Still working…")
+        XCTAssertEqual(Voice.spoken(slow), "Still working on it.")
+        let ok = StepReply(jobID: "j", kind: "interactive", status: "needs_confirmation",
+                           text: "I need your OK to unlock the door. Allow it?",
+                           confirmation: StepReply.PendingAction(id: 1))
+        XCTAssertEqual(Voice.spoken(ok), "I need your OK to unlock the door. Allow it?")
+    }
+}

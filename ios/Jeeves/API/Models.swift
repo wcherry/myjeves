@@ -81,10 +81,19 @@ struct StepReply: Decodable, Equatable {
     let kind: String
     let status: String
     let text: String
+    /// With `status` "needs_confirmation": the action waiting for an OK.
+    var confirmation: PendingAction? = nil
+
+    struct PendingAction: Decodable, Equatable {
+        let id: UInt64
+        var summary: String? = nil
+    }
+
+    var needsConfirmation: Bool { status == "needs_confirmation" && confirmation != nil }
 
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id"
-        case kind, status, text
+        case kind, status, text, confirmation
     }
 }
 

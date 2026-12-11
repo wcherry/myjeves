@@ -60,6 +60,9 @@ targets:
               NSIncludesSubdomains: true
               NSExceptionAllowsInsecureHTTPLoads: true
         NSLocalNetworkUsageDescription: Jeeves connects to your Jeeves server on your home network.
+        # The Ask tab's microphone.
+        NSMicrophoneUsageDescription: Jeeves listens when you tap the microphone, so you can ask out loud.
+        NSSpeechRecognitionUsageDescription: Jeeves turns what you say into a question for your Jeeves server.
 
   JeevesTests:
     type: bundle.unit-test

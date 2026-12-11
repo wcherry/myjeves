@@ -177,13 +177,13 @@ pub async fn serve(state: Arc<AppState>, listen: &str) -> Result<()> {
     .context("web server stopped")
 }
 
-/// No scripts except `views::CLEAR_ASK_SCRIPT`, pinned by its hash.
+/// No scripts except `views::PAGE_SCRIPT`, pinned by its hash.
 fn content_security_policy() -> &'static HeaderValue {
     static CSP: std::sync::LazyLock<HeaderValue> = std::sync::LazyLock::new(|| {
         use base64::Engine;
         use sha2::{Digest, Sha256};
         let hash = base64::engine::general_purpose::STANDARD
-            .encode(Sha256::digest(views::CLEAR_ASK_SCRIPT.as_bytes()));
+            .encode(Sha256::digest(views::PAGE_SCRIPT.as_bytes()));
         HeaderValue::from_str(&format!(
             "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; \
              form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -580,6 +580,7 @@ fn conversation_label(
     match c {
         "api:ios" => ("iPhone chat".into(), Some("iPhone")),
         "api:assist" => ("Voice (Home Assistant)".into(), Some("Voice")),
+        "api:siri" => ("Siri".into(), Some("Siri")),
         "api:mcp" | "mcp" => ("Claude Code and other MCP clients".into(), Some("MCP")),
         "web" => (first(), None),
         _ if c.starts_with("matrix:") => ("Matrix".into(), Some("Matrix")),

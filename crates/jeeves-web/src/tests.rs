@@ -474,9 +474,21 @@ async fn confirmations_are_answered_on_the_page() {
     )
     .await;
     assert!(page.contains(&format!("action=\"/confirm/{id}\"")));
+    // It reloads to a new address: a refresh to the same `…#end` address
+    // would only scroll, and the answer would never appear.
+    let chat_path = chat.trim_end_matches("#end");
     assert!(
-        page.contains("http-equiv=\"refresh\""),
-        "running jobs refresh"
+        page.contains(&format!(
+            r#"http-equiv="refresh" content="3;url={chat_path}?r="#
+        )),
+        "running chats reload: {page}"
+    );
+    assert!(page.contains(r##"#end">"##));
+    assert_eq!(
+        app.send(get_req(&format!("{chat_path}?r=1"), Some(&cookie)))
+            .await
+            .status(),
+        StatusCode::OK
     );
     let home = text(app.send(get_req("/", Some(&cookie))).await).await;
     assert!(home.contains("Waiting for you"));
@@ -952,7 +964,7 @@ async fn ask_boxes_are_not_restored_by_the_browser() {
     assert!(page.contains(r#"autocomplete="off" autofocus required></textarea>"#));
     // The back-forward cache restores typed text anyway: one hash-pinned
     // script clears it, and the policy allows nothing else.
-    assert!(page.contains(views::CLEAR_ASK_SCRIPT));
+    assert!(page.contains(views::PAGE_SCRIPT));
     let resp = app.send(get_req("/", Some(&cookie))).await;
     let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
         .to_str()

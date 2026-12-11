@@ -38,7 +38,7 @@ All three are config values, not code.
  Mobile app ─┤ push + confirmations     (later)   │
  Claude Code ┤ MCP server (stdio / streamable HTTP)│
  HA Assist ──┤ conversation endpoint               │
- Siri ───────┤ POST /api/ask (Shortcut, token)     │
+ Siri ───────┤ POST /api/ask (app intent, token)   │
              └───────────────┬────────────────────┘
                              ▼
                  ┌──────────────────────┐
@@ -115,7 +115,7 @@ One chat or voice request goes through the router and then the agent loop with t
 | Dashboard | Axum serving a small UI: jobs (running, scheduled, history), watchers, reports, audit log, pending confirmations, settings. Reachable on the LAN or Tailscale only. |
 | Claude Code | MCP server exposing `ask`, `create_job`, `list_jobs`, `get_report`, `ha_state`. |
 | HA Assist | HA keeps fast local intents (lights on/off). Everything else falls through to myjeves via a conversation endpoint. Built as a custom conversation agent (phase 6). |
-| Siri | Shortcut "Ask Jeeves": dictate, `POST /api/ask` with a device token, speak the response. Long jobs answer "started; I'll message you." The phone needs to reach the server (Tailscale). |
+| Siri | Built into the iPhone app (App Intents, `ios/Jeeves/Siri`): `AskJeevesIntent` plus an `AppShortcutsProvider`, so "Hey Siri, ask Jeeves" works once the app is connected (user decision 2026-12-10: no Shortcuts-app setup). It posts to `/api/ask` with `voice: true` and `conversation: "siri"` using the app's Keychain token, answers confirmations with Siri's yes/no (never on a locked phone), and gives up waiting after 25 s; research and slow answers arrive as notifications. Dashboard label: **Siri**. |
 
 ## 6. Autonomy & safety policy
 

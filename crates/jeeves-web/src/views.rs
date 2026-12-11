@@ -92,10 +92,15 @@ main.wide { max-width:none; padding:0; }
 "#;
 
 /// The only script on the dashboard, allowed by its hash in the
-/// Content-Security-Policy. Going back to a page restores it from the
-/// browser's back-forward cache with the question still typed in the ask box
-/// (`autocomplete="off"` doesn't cover that); this empties the box.
-pub const CLEAR_ASK_SCRIPT: &str = r#"addEventListener("pageshow",function(e){if(e.persisted)document.querySelectorAll('textarea[name="prompt"]').forEach(function(t){t.value=""})})"#;
+/// Content-Security-Policy. It does two things for the ask boxes
+/// (`textarea[name="prompt"]`):
+/// - Enter sends the question; Shift+Enter makes a new line. Not while an
+///   input method is composing (Enter there picks a word), and not when the
+///   box is empty.
+/// - Going back to a page restores it from the browser's back-forward cache
+///   with the question still typed in (`autocomplete="off"` doesn't cover
+///   that); this empties the box.
+pub const PAGE_SCRIPT: &str = r#"addEventListener("keydown",function(e){var t=e.target;if(e.key!=="Enter"||e.shiftKey||e.isComposing||e.keyCode===229||t.name!=="prompt"||!t.form)return;e.preventDefault();if(t.value.trim()&&!t.form.dataset.sent){t.form.dataset.sent=1;t.form.requestSubmit()}});addEventListener("pageshow",function(e){if(e.persisted)document.querySelectorAll('textarea[name="prompt"]').forEach(function(t){t.value="";delete t.form.dataset.sent})})"#;
 
 /// Who the page is for: decides the header links.
 #[derive(Debug, Clone, Copy)]
@@ -108,20 +113,27 @@ pub enum Nav<'a> {
 }
 
 pub fn layout(title: &str, refresh: bool, nav: Nav<'_>, body: Markup) -> Markup {
-    page(title, refresh, nav, false, body)
+    page(title, refresh.then(String::new), nav, false, body)
 }
 
-fn page(title: &str, refresh: bool, nav: Nav<'_>, wide: bool, body: Markup) -> Markup {
+/// `refresh`: reload every few seconds, at that address when not empty.
+/// A page whose address has a `#fragment` must give one with a different
+/// query: refreshing to the same address only scrolls, it doesn't reload.
+fn page(title: &str, refresh: Option<String>, nav: Nav<'_>, wide: bool, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                @if refresh { meta http-equiv="refresh" content=(REFRESH_SECS); }
+                @match refresh.as_deref() {
+                    Some("") => { meta http-equiv="refresh" content=(REFRESH_SECS); }
+                    Some(url) => { meta http-equiv="refresh" content={ (REFRESH_SECS) ";url=" (url) }; }
+                    None => {}
+                }
                 title { (title) " · Jeeves" }
                 style { (PreEscaped(CSS)) }
-                script { (PreEscaped(CLEAR_ASK_SCRIPT)) }
+                script { (PreEscaped(PAGE_SCRIPT)) }
             }
             body {
                 header {
@@ -150,7 +162,13 @@ fn page(title: &str, refresh: bool, nav: Nav<'_>, wide: bool, body: Markup) -> M
 }
 
 /// A page with the conversation list beside the content.
-fn layout_wide(title: &str, refresh: bool, nav: Nav<'_>, class: &str, body: Markup) -> Markup {
+fn layout_wide(
+    title: &str,
+    refresh: Option<String>,
+    nav: Nav<'_>,
+    class: &str,
+    body: Markup,
+) -> Markup {
     page(
         title,
         refresh,
@@ -268,7 +286,7 @@ fn ask_form(placeholder: &str, reply_to: Option<&str>) -> Markup {
             textarea name="prompt" placeholder=(placeholder) autocomplete="off" required {}
             div.row {
                 button type="submit" { "Ask" }
-                span.hint { "Reports and plans run in the background. Start with " code { "research:" } " to force that." }
+                span.hint { "Enter sends, Shift+Enter for a new line. Reports and plans run in the background; start with " code { "research:" } " to force that." }
             }
         }
     }
@@ -784,7 +802,7 @@ pub fn home(
     let running = conversations.iter().any(|c| c.running);
     layout_wide(
         "Jeeves",
-        running,
+        running.then(String::new),
         nav,
         "home",
         html! {
@@ -799,7 +817,7 @@ pub fn home(
                     form #ask method="post" action="/ask" autocomplete="off" {
                         textarea name="prompt" placeholder="Ask Jeeves anything: a quick question, the lights, your calendar, or a report to research…" autocomplete="off" autofocus required {}
                         div.row {
-                            span.hint { "Reports and plans run in the background. Start with " code { "research:" } " to force that." }
+                            span.hint { "Enter sends, Shift+Enter for a new line. Reports and plans run in the background; start with " code { "research:" } " to force that." }
                             button type="submit" { "Ask" }
                         }
                     }
@@ -827,9 +845,17 @@ pub fn chat(
 ) -> Markup {
     let running = messages.iter().any(|m| m.job.status == "running");
     let last = messages.last().map(|m| m.job.id.as_str());
+    // Reload to the newest message; the changing query makes it a reload.
+    let refresh = running.then(|| {
+        format!(
+            "{}?r={}#end",
+            chat_url(current),
+            chrono::Utc::now().timestamp_millis()
+        )
+    });
     layout_wide(
         title,
-        running,
+        refresh,
         nav,
         "chatpage",
         html! {
@@ -887,7 +913,7 @@ pub fn chat(
                     textarea name="prompt" placeholder="Follow up…" autocomplete="off" required {}
                     div.row {
                         button type="submit" { "Send" }
-                        span.hint { "Jeeves remembers this conversation. For something unrelated, start a " a href="/#ask" { "new chat" } "." }
+                        span.hint { "Enter sends. Jeeves remembers this conversation. For something unrelated, start a " a href="/#ask" { "new chat" } "." }
                     }
                 }
             }

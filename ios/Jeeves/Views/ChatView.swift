@@ -12,6 +12,10 @@ final class ChatModel {
     private(set) var error: String?
     private(set) var loaded = false
     private var polling: Task<Void, Never>?
+    /// Reads answers out (the microphone's questions).
+    var speak: ((String) -> Void)?
+    /// A question asked aloud whose answer is still to be read out.
+    private var speakWhenDone: String?
 
     func load(_ client: JeevesClient) async {
         do {
@@ -24,16 +28,24 @@ final class ChatModel {
         }
     }
 
-    func send(_ prompt: String, client: JeevesClient) async {
+    /// `aloud`: asked by voice, so the answer is read out, now or when the
+    /// job finishes (after a slow answer, or an Allow on its card).
+    func send(_ prompt: String, client: JeevesClient, aloud: Bool = false) async {
         sending = prompt
         error = nil
         do {
-            let reply = try await client.ask(prompt)
+            let reply = try await client.ask(prompt, voice: aloud)
             sending = nil
+            if aloud {
+                speak?(Voice.spoken(reply))
+                let waiting = reply.needsConfirmation || (reply.status == "running" && reply.kind == "interactive")
+                speakWhenDone = waiting ? reply.jobID : nil
+            }
             await refresh(reply.jobID, client: client)
         } catch {
             sending = nil
             self.error = error.localizedDescription
+            if aloud { speak?(error.localizedDescription) }
         }
         pollIfNeeded(client)
     }
@@ -42,6 +54,10 @@ final class ChatModel {
     func refresh(_ id: String, client: JeevesClient) async {
         guard let job = try? await client.job(id) else { return }
         if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i] = job } else { jobs.append(job) }
+        if id == speakWhenDone, !job.isRunning {
+            speakWhenDone = nil
+            speak?(job.answer ?? "Done.")
+        }
     }
 
     /// Watches running jobs every two seconds until they finish.
@@ -67,6 +83,7 @@ final class ChatModel {
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @State private var chat = ChatModel()
+    @State private var voice = Voice()
     @State private var draft = ""
     /// Replaced after each send: a fresh text field. Clearing the old one
     /// isn't enough, because the keyboard puts back a pending autocorrect
@@ -123,25 +140,56 @@ struct ChatView: View {
             .navigationTitle("Jeeves")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { if let client = model.client { await chat.load(client) } }
-            .task { if let client = model.client { await chat.load(client) } }
-            .onDisappear { chat.stop() }
+            .task {
+                let voice = voice
+                chat.speak = { voice.speak($0) }
+                if let client = model.client { await chat.load(client) }
+            }
+            .onDisappear {
+                chat.stop()
+                voice.cancel()
+                voice.stopSpeaking()
+            }
         }
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Ask Jeeves…", text: $draft, axis: .vertical)
-                .lineLimit(1...5)
-                .focused($focused)
-                .accessibilityIdentifier("ask")
-                .id(composerID)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.background, in: RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).stroke(.quaternary))
+        VStack(alignment: .leading, spacing: 6) {
+            if let problem = voice.problem {
+                Label(problem, systemImage: "mic.slash")
+                    .font(.caption).foregroundStyle(.red)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if voice.state == .listening {
+                    listening
+                } else {
+                    TextField("Ask Jeeves…", text: $draft, axis: .vertical)
+                        .lineLimit(1...5)
+                        .focused($focused)
+                        .accessibilityIdentifier("ask")
+                        .id(composerID)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 18))
+                        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.quaternary))
+                    trailingButton
+                }
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Send when something is typed; otherwise the microphone, or stop
+    /// while an answer is being read out.
+    @ViewBuilder private var trailingButton: some View {
+        if !trimmedDraft.isEmpty {
             Button {
-                let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !prompt.isEmpty, let client = model.client else { return }
+                let prompt = trimmedDraft
+                guard let client = model.client else { return }
                 draft = ""
                 composerID = UUID()
                 Task {
@@ -152,12 +200,56 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
             }
-            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || chat.sending != nil)
+            .disabled(chat.sending != nil)
             .accessibilityLabel("Send")
+        } else if voice.state == .speaking {
+            Button { voice.stopSpeaking() } label: {
+                Image(systemName: "speaker.slash.circle.fill").font(.system(size: 30))
+            }
+            .accessibilityLabel("Stop reading")
+        } else {
+            Button {
+                focused = false
+                Task {
+                    await voice.listen { words in
+                        guard let client = model.client else { return }
+                        Task { await chat.send(words, client: client, aloud: true) }
+                    }
+                }
+            } label: {
+                Image(systemName: "mic.circle.fill").font(.system(size: 30))
+            }
+            .disabled(chat.sending != nil || model.client == nil)
+            .accessibilityLabel("Ask out loud")
+            .accessibilityIdentifier("mic")
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
+    }
+
+    /// While listening: the words so far, cancel, and send now.
+    private var listening: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Button { voice.cancel() } label: {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 30)).foregroundStyle(.secondary)
+            }
+            .accessibilityLabel("Cancel")
+            HStack(spacing: 8) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(.red)
+                    .symbolEffect(.variableColor.iterative, options: .repeating)
+                Text(voice.transcript.isEmpty ? "Listening…" : voice.transcript)
+                    .foregroundStyle(voice.transcript.isEmpty ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(.red.opacity(0.6)))
+            Button { voice.finish() } label: {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
+            }
+            .disabled(voice.transcript.isEmpty)
+            .accessibilityLabel("Send now")
+        }
     }
 }
 

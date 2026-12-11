@@ -48,6 +48,10 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Jeeves connects to your Jeeves server on your home network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Jeeves listens when you tap the microphone, so you can ask out loud.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Jeeves turns what you say into a question for your Jeeves server.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
