@@ -1,9 +1,12 @@
+import AVFoundation
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @State private var confirmDisconnect = false
+    /// `VoiceChoice.identifier`, watched so the row updates after a pick.
+    @AppStorage("speechVoice") private var voiceID: String?
 
     var body: some View {
         NavigationStack {
@@ -35,6 +38,17 @@ struct SettingsView: View {
                     Text("Jeeves notifies you when background research or a scheduled job finishes, and when it needs your OK. The server needs an APNs key for this (see the README).")
                 }
                 Section {
+                    NavigationLink {
+                        VoiceSettingsView()
+                    } label: {
+                        LabeledContent("Voice", value: voiceName)
+                    }
+                } header: {
+                    Text("Reading answers aloud")
+                } footer: {
+                    Text("The voice and speed for answers to the microphone in Ask.")
+                }
+                Section {
                     Button("Disconnect", role: .destructive) { confirmDisconnect = true }
                 } footer: {
                     Text("Removes the token from this iPhone. Revoke it on the dashboard too if the phone is lost.")
@@ -49,6 +63,10 @@ struct SettingsView: View {
                 Button("Disconnect", role: .destructive) { Task { await model.disconnect() } }
             }
         }
+    }
+
+    private var voiceName: String {
+        voiceID.flatMap(AVSpeechSynthesisVoice.init(identifier:))?.name ?? "Default"
     }
 
     private var notificationStatus: String {
