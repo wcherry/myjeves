@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Jeeves
 
@@ -247,5 +248,25 @@ final class VoiceTests: XCTestCase {
                            text: "I need your OK to unlock the door. Allow it?",
                            confirmation: StepReply.PendingAction(id: 1))
         XCTAssertEqual(Voice.spoken(ok), "I need your OK to unlock the door. Allow it?")
+    }
+}
+
+final class VoiceChoiceTests: XCTestCase {
+    func testSpeedStaysWithinLimits() {
+        XCTAssertEqual(VoiceChoice.utteranceRate(1), AVSpeechUtteranceDefaultSpeechRate)
+        XCTAssertLessThanOrEqual(VoiceChoice.utteranceRate(5), AVSpeechUtteranceMaximumSpeechRate)
+        XCTAssertGreaterThanOrEqual(VoiceChoice.utteranceRate(0), AVSpeechUtteranceMinimumSpeechRate)
+    }
+
+    func testAChosenVoiceIsUsedAndAMissingOneFallsBack() {
+        let saved = VoiceChoice.identifier
+        defer { VoiceChoice.identifier = saved }
+        let voices = VoiceChoice.available(language: "en-US")
+        XCTAssertFalse(voices.isEmpty)
+        XCTAssertTrue(voices.allSatisfy { $0.language.hasPrefix("en") })
+        VoiceChoice.identifier = voices.last!.identifier
+        XCTAssertEqual(VoiceChoice.utterance("hi").voice?.identifier, voices.last!.identifier)
+        VoiceChoice.identifier = "com.example.deleted-voice"
+        XCTAssertNotNil(VoiceChoice.utterance("hi").voice, "falls back to the default")
     }
 }

@@ -151,7 +151,7 @@ If Jeeves needs your OK, the answer is `"status": "needs_confirmation"` with `"t
 
 ### iPhone app
 
-`ios/` is the Jeeves app: **Ask** (a conversation with Jeeves; research runs in the background; tap the microphone to ask out loud: it sends when you stop talking and reads the answer back, recognising speech on the iPhone where the language allows), **Jobs** (everything Jeeves did, from any interface, with reports), **Approvals** (actions waiting for your OK) and **Settings**. Notifications arrive when background research or a scheduled job finishes, when a quick question takes longer than `push.interactive_after_secs`, and when Jeeves needs your OK; that one has **Allow** (needs Face ID) and **Decline** buttons right on the notification.
+`ios/` is the Jeeves app: **Ask** (a conversation with Jeeves; research runs in the background; tap the microphone to ask out loud: it sends when you stop talking and reads the answer back, recognising speech on the iPhone where the language allows; **Settings → Voice** picks the reading voice, including Enhanced, Premium and Personal Voice, and its speed), **Jobs** (everything Jeeves did, from any interface, with reports), **Approvals** (actions waiting for your OK) and **Settings**. Notifications arrive when background research or a scheduled job finishes, when a quick question takes longer than `push.interactive_after_secs`, and when Jeeves needs your OK; that one has **Allow** (needs Face ID) and **Decline** buttons right on the notification.
 
 Install it (Xcode 16 or later, [XcodeGen](https://github.com/yonaskolb/XcodeGen)):
 

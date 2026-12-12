@@ -147,7 +147,7 @@ final class Voice: NSObject {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? session.setActive(true, options: .notifyOthersOnDeactivation)
-        synthesizer.speak(AVSpeechUtterance(string: words))
+        synthesizer.speak(VoiceChoice.utterance(words))
         state = .speaking
     }
 

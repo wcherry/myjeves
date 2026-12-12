@@ -13,6 +13,7 @@
 		12A9BDB89F3F2D9E47D31CB7 /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20837B17DCEE111D74CD1939 /* MarkdownView.swift */; };
 		1777ED6376E47C0F7832F0BA /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4863F6B50E28DBCB7AFD32A /* MarkdownBlocks.swift */; };
 		1A69D4E2CA6D10D17415EBB9 /* SiriAsk.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AFE56C173CDB641F4C18A73 /* SiriAsk.swift */; };
+		42C7FF441F33DDA261D4801A /* VoiceChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9878697619FC398F165D9E69 /* VoiceChoice.swift */; };
 		49E21611308F5DF1F709190C /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962FFAFCFC17C696DD3A067D /* RootView.swift */; };
 		4C3ADE7A7D3932EC7580B47C /* JeevesClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D282604382AC265F54B00314 /* JeevesClient.swift */; };
 		5B57B153C6BB7EC5BD2E57E2 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F620050475096939B94DF8 /* ConnectView.swift */; };
@@ -62,6 +63,7 @@
 		876055E201AD4C838B7188CA /* ApprovalsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalsView.swift; sourceTree = "<group>"; };
 		8C2EEB4E337A3170A985530E /* JeevesUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = JeevesUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		962FFAFCFC17C696DD3A067D /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		9878697619FC398F165D9E69 /* VoiceChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceChoice.swift; sourceTree = "<group>"; };
 		9A597D37E75780E36A0F6432 /* JeevesTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = JeevesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A073CF1BE5E134E7DA1CF6EA /* PushSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushSupport.swift; sourceTree = "<group>"; };
 		AC4E99C76A83D58698C022D9 /* AskJeevesIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskJeevesIntent.swift; sourceTree = "<group>"; };
@@ -90,6 +92,7 @@
 			isa = PBXGroup;
 			children = (
 				B0526B5DDA0FA532FA4C3881 /* Voice.swift */,
+				9878697619FC398F165D9E69 /* VoiceChoice.swift */,
 			);
 			path = Voice;
 			sourceTree = "<group>";
@@ -343,6 +346,7 @@
 				0D53AEB8EB529B049F0BD3B9 /* SettingsView.swift in Sources */,
 				1A69D4E2CA6D10D17415EBB9 /* SiriAsk.swift in Sources */,
 				6727F37333E2D818758CC20C /* Voice.swift in Sources */,
+				42C7FF441F33DDA261D4801A /* VoiceChoice.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

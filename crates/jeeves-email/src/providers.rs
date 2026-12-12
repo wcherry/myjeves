@@ -91,6 +91,43 @@ impl Provider {
     }
 }
 
+/// What to tell someone whose username or password the server refused,
+/// instead of the server's raw reply. None for other failures (can't
+/// connect, certificate problems), which are shown as they are.
+pub fn login_refused(provider: Provider, error: &str) -> Option<String> {
+    let lower = error.to_ascii_lowercase();
+    let refused = [
+        "authenticationfailed",
+        "invalid credentials",
+        "authenticate failed",
+        "login failed",
+        "[auth]",
+    ]
+    .iter()
+    .any(|s| lower.contains(s));
+    if !refused {
+        return None;
+    }
+    Some(match provider {
+        Provider::Yahoo => "Yahoo didn't accept that password. Yahoo Mail doesn't let other apps use \
+                            your Yahoo password: in Yahoo, open Account security and, under External \
+                            connections, choose Create app password, then paste that password here."
+            .into(),
+        Provider::Gmail => "Gmail didn't accept that password. Gmail doesn't let other apps use your \
+                            Google password: make an app password at myaccount.google.com/apppasswords \
+                            (it needs 2-Step Verification on) and paste that here."
+            .into(),
+        Provider::Proton => "Proton Mail Bridge didn't accept that. Use the username and the password \
+                             that Bridge shows for this account, not your Proton password."
+            .into(),
+        Provider::Outlook | Provider::Other => {
+            "The mail server didn't accept that username and password. Many providers need an app \
+             password made in your account's security settings rather than your usual password."
+                .into()
+        }
+    })
+}
+
 /// Bridge's certificate from its file.
 pub fn bridge_certificate(bridge: &ProtonBridge) -> Result<Vec<u8>> {
     let pem = std::fs::read_to_string(&bridge.certificate).with_context(|| {
@@ -119,4 +156,30 @@ pub async fn fetch_bridge_certificate(
     .context("timed out")??;
     let cert = seen.lock().unwrap().clone();
     cert.context("Bridge offered no certificate")
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    #[test]
+    fn refused_logins_say_what_to_do() {
+        let yahoo = r#"logging in as a@yahoo.com: no response: code: None, info: Some("[AUTHENTICATIONFAILED] LOGIN Invalid credentials")"#;
+        let why = login_refused(Provider::Yahoo, yahoo).unwrap();
+        assert!(why.contains("Create app password"), "{why}");
+        let gmail =
+            "logging in as a@gmail.com: [AUTHENTICATIONFAILED] Invalid credentials (Failure)";
+        assert!(
+            login_refused(Provider::Gmail, gmail)
+                .unwrap()
+                .contains("apppasswords")
+        );
+        assert!(
+            login_refused(
+                Provider::Other,
+                "connecting to imap.x.com:993: connection refused"
+            )
+            .is_none()
+        );
+    }
 }

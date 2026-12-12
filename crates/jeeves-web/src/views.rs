@@ -1134,9 +1134,10 @@ fn email_section(accounts: &[jeeves_core::EmailCreds], choices: &EmailChoices<'_
             form.provider.p-yahoo method="post" action="/settings/email" autocomplete="off" {
                 input type="hidden" name="provider" value="yahoo";
                 p.hint {
-                    "In Yahoo, open "
+                    b { "Your usual Yahoo password won't work here." } " In Yahoo, open "
                     a href="https://login.yahoo.com/account/security" target="_blank" rel="noopener noreferrer" { "Account security" }
-                    ", choose " b { "Generate app password" } ", name it Jeeves, and paste the password below."
+                    " and, under " b { "External connections" } ", choose " b { "Create app password" } ", name it Jeeves, and paste the password below. "
+                    "Yahoo doesn't offer app passwords on every account: if that option isn't there, try a browser you've used with Yahoo for a few days (not a private window) or turn on two-step verification; otherwise Yahoo can't be added."
                 }
                 div.row {
                     input type="email" name="username" placeholder="you@yahoo.com" autocomplete="off" required;

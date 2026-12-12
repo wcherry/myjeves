@@ -1705,7 +1705,16 @@ async fn save_email_account(state: &AppState, user: &CurrentUser, creds: EmailCr
     let checked = match &state.checker {
         Some(c) => match c.email(&creds).await {
             Ok(what) => format!("{name} connected: {what}."),
-            Err(e) => return fail(format!("Not saved: {e:#}")),
+            Err(e) => {
+                let raw = format!("{e:#}");
+                let provider = jeeves_email::providers::Provider::from_id(&provider);
+                return fail(
+                    match jeeves_email::providers::login_refused(provider, &raw) {
+                        Some(why) => format!("Not saved: {why}"),
+                        None => format!("Not saved: {raw}"),
+                    },
+                );
+            }
         },
         None => format!("{name} saved."),
     };
